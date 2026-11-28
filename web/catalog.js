@@ -38,6 +38,28 @@
       'A former couple crosses paths again years after their breakup and has to reckon with what happened.', 'pinoy filipino tagalog piolo pascual romance'),
     youtube('dCEWMSK73KA', 'SPY × FAMILY · English Dub', 'anime', '2022', 'Season 1', 'Muse Asia',
       'The Forger family’s first season with English audio.', 'spy x family spy family anya anime dubbed english dub'),
+    youtube('kMq4ZGY02QY', 'Frieren: Beyond Journey’s End', 'anime', '2023', 'Season 1', 'Muse Asia',
+      'An elf mage retraces an old adventure and makes a new one with two young companions.', 'frieren sousou no frieren complete'),
+    youtube('a_7MrNbYd4o', 'Frieren: Beyond Journey’s End · Season 2', 'anime', '2026', 'Season 2', 'Muse Asia',
+      'Frieren and her companions continue their journey north.', 'frieren sousou no frieren season 2'),
+    youtube('1ecHNmAnfw8', 'DAN DA DAN', 'anime', '2024', 'Season 1', 'Muse Asia',
+      'Two students investigate aliens and ghosts and discover more than they bargained for.', 'dandadan dan da dan anime'),
+    youtube('DzvvWf3TN5g', 'Shangri-La Frontier', 'anime', '2023', 'Season 1', 'Muse Asia',
+      'A gamer takes on a new virtual world after mastering notoriously difficult games.', 'shangri la frontier anime complete'),
+    youtube('s2uu1gWGCAg', 'Shangri-La Frontier · Season 2', 'anime', '2024', 'Season 2', 'Muse Asia',
+      'Sunraku returns to the game with new challenges and rivals.', 'shangri la frontier anime'),
+    Object.assign(youtube('idHECT5ECz4', 'Maria Clara at Ibarra', 'shows', '2022', 'Episode 1', 'GMA Network',
+      'A student wakes up inside the world of Noli Me Tángere.', 'filipino tagalog drama series kapitbahay'), {country: 'PH'}),
+    Object.assign(youtube('YhzqLS8Cx0U', 'Pangako Sa ’Yo', 'shows', '2015', 'Episode 1', 'ABS-CBN Entertainment',
+      'Two people fall in love as their families’ pasts come back into view.', 'pangako sayo filipino tagalog drama series'), {country: 'PH'}),
+    Object.assign(youtube('Ib2Fm4CxY7U', '2 Days & 1 Night', 'shows', '2020', 'Season 4', 'KBS WORLD TV',
+      'The cast takes a trip with games and challenges along the way.', 'two days one night korean variety travel'), {country: 'KR'}),
+    {
+      id: 'nasa-explorers', title: 'NASA Explorers', kind: 'external', category: 'shows', country: 'US',
+      provider: 'NASA+', format: 'Free documentary series', genre: 'Science', aliases: 'space nature nasa documentary',
+      description: 'Follow NASA scientists and engineers as they prepare for missions and study our solar system.',
+      url: 'https://plus.nasa.gov/series/nasa-explorers/'
+    },
     youtube('ggxt0n53EzY', 'Mr. Bean Animated', 'cartoons', '', 'Full episode', 'Mr Bean',
       'In “In The Pink,” Mr. Bean finds a surprise visitor and comes up with a very Bean-like plan.', 'mr bean animated series kids in the pink'),
     Object.assign(youtube('OHOpb2fS-cM', 'Tears of Steel', 'movies', '2012', '12 min', 'Blender Studio',
@@ -54,17 +76,50 @@
       url: 'https://archive.org/details/Night_Of_The_Living_Dead_raw_HD_WS'
     }
   ];
+  [
+    ['Spring', '2019', '8 min', 'a/a5', 'Spring_-_Blender_Open_Movie.webm', 'by/4.0'],
+    ['Caminandes: Gran Dillama', '2013', '2 min', '8/8b', 'Caminandes%2C_Gran_Dillama_-_Blender_Foundation.webm', 'by-sa/3.0'],
+    ['Glass Half', '2015', '3 min', '8/82', 'Glass_Half_-_3D_animation_with_OpenGL_cartoon_rendering.webm', 'by/3.0']
+  ].forEach(([title, year, format, folder, file, license]) => {
+    const path = folder + '/' + file;
+    titles.push({
+      id: 'blender-' + folder.replace('/', '-'), title, year, format, category: 'cartoons', kind: 'file',
+      provider: 'Blender Studio', genre: 'Animation', credit: '© Blender Foundation',
+      license: 'https://creativecommons.org/licenses/' + license + '/',
+      image: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/' + path + '/500px-' + file + '.jpg',
+      direct: 'https://upload.wikimedia.org/wikipedia/commons/transcoded/' + path + '/' + file + '.480p.vp9.webm',
+      url: 'https://commons.wikimedia.org/wiki/File:' + file
+    });
+  });
+  const openArchive = [
+    ['Haxan_tinted_and_subtitled', 'Häxan', '1922', 'movies', 'Horror'],
+    ['TerrorByNight1946', 'Terror by Night', '1946', 'movies', 'Mystery'],
+    ['DressedToKill1946', 'Dressed to Kill', '1946', 'movies', 'Mystery'],
+    ['TheWomanInGreen1945', 'The Woman in Green', '1945', 'movies', 'Mystery'],
+    ['TheBrainThatWouldntDie_165', 'The Brain That Wouldn’t Die', '1962', 'movies', 'Horror'],
+    ['Fog_island_1945', 'Fog Island', '1945', 'movies', 'Mystery'],
+    ['The_Four_Horsemen_of_the_Apocalypse', 'The Four Horsemen of the Apocalypse', '1921', 'movies', 'Drama'],
+    ['PhiloVanceTheKennelMurderCase1933', 'The Kennel Murder Case', '1933', 'movies', 'Mystery'],
+    ['Little_Audrey', 'Little Audrey: The Lost Dream', '1949', 'cartoons', 'Family'],
+    ['Sita04_BattleofLanka', 'Sita Sings the Blues: Battle of Lanka', '', 'cartoons', 'Animation']
+  ];
+  openArchive.forEach(([archiveId, title, year, category, genre]) => {
+    titles.push({
+      id: 'ia-' + archiveId, archiveId, title, year, category, genre, kind: 'archive',
+      format: category === 'movies' ? 'Full movie' : 'Animated short', provider: 'Internet Archive',
+      image: 'https://archive.org/services/img/' + archiveId, url: 'https://archive.org/details/' + archiveId
+    });
+  });
 
-  const sectionNames = {movies: 'Movies', anime: 'Anime', cartoons: 'Cartoons'};
+  const sectionNames = {movies: 'Movies', anime: 'Anime', cartoons: 'Cartoons', shows: 'TV Shows'};
   const providers = [
-    {name: 'Star Cinema', caption: 'Filipino full movies', category: 'movies', href: 'https://www.youtube.com/@ABSstarcinema', search: 'https://www.youtube.com/@ABSstarcinema/search?query='},
-    {name: 'Muse Asia', caption: 'Licensed anime', category: 'anime', href: 'https://www.youtube.com/@MuseAsia', search: 'https://www.youtube.com/@MuseAsia/search?query='},
-    {name: 'Ani-One Asia', caption: 'Anime · some titles require membership', category: 'anime', href: 'https://www.youtube.com/@AniOneAsia', search: 'https://www.youtube.com/@AniOneAsia/search?query='},
-    {name: 'Shaun the Sheep', caption: 'Official cartoons', category: 'cartoons', href: 'https://www.youtube.com/@shaunthesheep', search: 'https://www.youtube.com/@shaunthesheep/search?query='},
-    {name: 'Blender Studio', caption: 'Open animated films', category: 'cartoons', href: 'https://studio.blender.org/films/', search: 'https://www.youtube.com/@BlenderStudio/search?query='},
+    {name: 'Star Cinema', caption: 'Filipino full movies', category: 'movies', href: 'https://www.youtube.com/@ABSstarcinema'},
+    {name: 'Muse Asia', caption: 'Licensed anime', category: 'anime', href: 'https://www.youtube.com/@MuseAsia'},
+    {name: 'Shaun the Sheep', caption: 'Official cartoons', category: 'cartoons', href: 'https://www.youtube.com/@shaunthesheep'},
+    {name: 'Blender Studio', caption: 'Open animated films', category: 'cartoons', href: 'https://studio.blender.org/films/'},
     {name: 'Internet Archive', caption: 'Public domain & openly licensed films', category: 'movies', href: 'https://archive.org/details/feature_films'},
     {name: 'Wikimedia Commons', caption: 'Open video library', category: 'cartoons', href: 'https://commons.wikimedia.org/wiki/Category:Video_files'},
-    {name: 'JustWatch Philippines', caption: 'Check local services · free and paid', category: 'all', href: 'https://www.justwatch.com/ph', search: 'https://www.justwatch.com/ph/search?q='}
+    {name: 'Plex Free Movies & Shows', caption: 'Ad-supported · regional catalog', category: 'all', href: 'https://watch.plex.tv/on-demand'}
   ];
 
   const clean = value => String(Array.isArray(value) ? value[0] || '' : value || '').trim();
@@ -81,6 +136,7 @@
   const safeArchiveId = value => /^[\w.-]{1,120}$/.test(value) && value !== '.' && value !== '..';
   const openLicense = value => {
     const license = clean(value).toLowerCase();
+    if (/\bnot (?:in (?:the )?)?public domain\b|public domain status (?:is )?(?:unknown|uncertain|disputed)/.test(license)) return false;
     return /creativecommons\.org\/(licenses\/(by|by-sa|by-nc|by-nc-sa|by-nd|by-nc-nd)\/|publicdomain\/(mark|zero)\/)|\bpublic domain\b|\bcc[- ](?:by|zero)\b|^cc0$/.test(license);
   };
   const archiveType = value => /\banime\b|japanese animation/i.test(value) ? 'anime' : /\banimation\b|\bcartoons?\b|animated/i.test(value) ? 'cartoons' : 'movies';
@@ -93,25 +149,29 @@
     });
   }
 
-  function searchArchive(term, signal) {
+  function searchArchive(term, signal, category) {
     const tokens = queryTokens(term);
-    if (!tokens.length) return Promise.resolve([]);
+    if (!tokens.length && !category) return Promise.resolve([]);
     const title = tokens.map(token => '"' + token + '"').join(' AND ');
     const licensed = '(licenseurl:creativecommons.org* OR licenseurl:https\\:\\/\\/creativecommons.org* OR licenseurl:http\\:\\/\\/creativecommons.org* OR rights:"public domain")';
-    const q = 'mediatype:movies AND title:(' + title + ') AND (collection:feature_films OR collection:animationandcartoons OR collection:classic_tv OR collection:opensource_movies) AND ' + licensed;
+    const collection = category === 'movies' ? 'collection:feature_films' :
+      category === 'cartoons' ? 'collection:animationandcartoons' :
+      '(collection:feature_films OR collection:animationandcartoons OR collection:classic_tv OR collection:opensource_movies)';
+    const q = ['mediatype:movies', title && 'title:(' + title + ')', collection, licensed].filter(Boolean).join(' AND ');
     const params = new URLSearchParams({q, output: 'json', rows: '30', page: '1'});
+    if (!title) params.append('sort[]', 'downloads desc');
     ['identifier', 'title', 'description', 'year', 'date', 'subject', 'collection', 'licenseurl', 'rights'].forEach(field => params.append('fl[]', field));
     return getJson('https://archive.org/advancedsearch.php?' + params, signal).then(data => {
       if (!data.response || !Array.isArray(data.response.docs)) throw new Error('Archive search unavailable');
       return data.response.docs.filter(doc =>
         safeArchiveId(clean(doc.identifier)) &&
-        trim(doc.title, 150) &&
+        trim(doc.title, 150) && !/\b(?:trailer|teaser|review|reaction|excerpt)\b/i.test(doc.title) &&
         (openLicense(doc.licenseurl) || openLicense(doc.rights))
       ).map(doc => {
         const id = clean(doc.identifier);
         return {
           id: 'ia-' + id, archiveId: id, kind: 'archive', title: trim(doc.title, 150),
-          category: archiveType([doc.subject, doc.collection].join(' ')), year: yearFrom(doc.year || doc.date),
+          category: category || archiveType([doc.subject, doc.collection].join(' ')), year: yearFrom(doc.year || doc.date),
           aliases: trim([doc.subject, doc.collection].join(' '), 240), format: 'Archive video',
           description: trim(doc.description, 420), provider: 'Internet Archive',
           image: 'https://archive.org/services/img/' + id, url: 'https://archive.org/details/' + id
@@ -163,7 +223,7 @@
       const meta = data.metadata || {};
       if (!openLicense(meta.licenseurl) && !openLicense(meta.rights)) throw new Error('Open license unavailable');
       if (meta['access-restricted-item'] === 'true' || meta['access-restricted-item'] === true) throw new Error('Restricted');
-      const videos = (data.files || []).filter(file => /\.mp4$/i.test(file.name) && !/(__ia_thumb|sample|preview|trailer)/i.test(file.name) && file.private !== 'true');
+      const videos = (data.files || []).filter(file => /\.(mp4|m4v|webm)$/i.test(file.name) && !/(__ia_thumb|sample|preview|trailer)/i.test(file.name) && file.private !== 'true' && file.private !== true);
       videos.sort((a, b) => scoreArchiveFile(b) - scoreArchiveFile(a));
       if (!videos.length) throw new Error('Compatible video unavailable');
       const parts = videos[0].name.split('/').map(encodeURIComponent).join('/');

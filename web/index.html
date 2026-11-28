@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0c1015">
+  <meta name="theme-color" content="#000000">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta name="description" content="Find free movies, anime and cartoons in a TV app built for your remote.">
   <title>ZukiBox</title>
@@ -12,6 +12,8 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="stylesheet" href="style.css">
   <script defer src="catalog.js"></script>
+  <script defer src="addons.js"></script>
+  <script defer src="tv.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
@@ -22,10 +24,12 @@
       <button data-action="tab" data-tab="movies">Movies</button>
       <button data-action="tab" data-tab="anime">Anime</button>
       <button data-action="tab" data-tab="cartoons">Cartoons</button>
+      <button data-action="tab" data-tab="shows">TV</button>
     </nav>
     <nav class="tools" aria-label="Search and saved titles">
       <button data-action="tab" data-tab="search"><span class="icon search-icon" aria-hidden="true"></span><span>Search</span></button>
       <button data-action="tab" data-tab="saved"><span class="icon save-icon" aria-hidden="true"></span><span>My List</span></button>
+      <button data-action="tab" data-tab="addons">Add-ons</button>
     </nav>
   </header>
   <main id="browse" aria-label="ZukiBox catalog"></main>

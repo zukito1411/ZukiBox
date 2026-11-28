@@ -38,6 +38,8 @@ jobs:
         run: |
           node --check web/app.js
           node --check web/catalog.js
+          node --check web/addons.js
+          node --check web/tv.js
           node --check web/sw.js
           bash scripts/build-android.sh
 

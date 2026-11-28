@@ -44,7 +44,7 @@ public final class MainActivity extends Activity {
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
         web = new WebView(this);
-        web.setBackgroundColor(Color.rgb(12, 16, 21));
+        web.setBackgroundColor(Color.BLACK);
         root.addView(web, matchParent());
         setContentView(root);
 
@@ -101,7 +101,8 @@ public final class MainActivity extends Activity {
                 closeFullscreenView();
             }
         });
-        web.loadUrl(HOME);
+        String country = Locale.getDefault().getCountry();
+        web.loadUrl(HOME + (country.matches("[A-Z]{2}") ? "?deviceCountry=" + country : ""));
         hideSystemBars();
     }
 
@@ -133,6 +134,7 @@ public final class MainActivity extends Activity {
             case "html": return "text/html";
             case "css": return "text/css";
             case "js": return "application/javascript";
+            case "json": return "application/json";
             case "webmanifest": return "application/manifest+json";
             case "png": return "image/png";
             case "webp": return "image/webp";

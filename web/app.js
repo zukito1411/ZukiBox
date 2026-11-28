@@ -2,13 +2,15 @@
   'use strict';
 
   const catalog = window.ZukiBoxCatalog;
+  const addons = window.ZukiBoxAddons;
+  const tv = window.ZukiBoxTV;
   const browse = document.getElementById('browse');
   const overlay = document.getElementById('overlay');
   const navbar = document.querySelector('.topbar');
   const footer = document.getElementById('footer');
   const announcement = document.getElementById('announcement');
   const storageKey = 'zukibox-tv-v1';
-  const savedTabs = ['home', 'movies', 'anime', 'cartoons', 'search', 'saved'];
+  const savedTabs = ['home', 'movies', 'anime', 'cartoons', 'shows', 'search', 'saved', 'addons'];
   const indexed = new Map(catalog.titles.map(item => [item.id, item]));
   const colors = [['#31646d','#15282d'],['#78594a','#392324'],['#58577c','#20213a'],['#31683c','#182b23']];
   const navQuery = 'button:not(:disabled), a[href], input:not(:disabled), [tabindex="0"]';
@@ -16,19 +18,24 @@
   const state = {
     tab: 'home', query: '', filter: 'all', results: [], keyboard: false, searchStatus: '', searchBusy: false,
     searchJob: null, searchTimer: null, player: null, returnFocus: null, modal: '', refreshOnClose: false,
-    searchCache: new Map()
+    searchCache: new Map(), library: {}, addonCatalog: [], addonGeneration: 0, addonInput: '',
+    keyboardUppercase: false, installing: false, addonStatus: '',
+    tvMode: 'live', tvChannels: {}, tvLoading: new Set()
   };
   let youtubeApi;
+  let hlsApi;
 
   function load() {
     try {
       const stored = JSON.parse(localStorage.getItem(storageKey) || '{}');
       return {
         saved: Array.isArray(stored.saved) ? stored.saved.filter(item => item && item.id && item.title) : [],
-        progress: stored.progress && typeof stored.progress === 'object' ? stored.progress : {}
+        progress: stored.progress && typeof stored.progress === 'object' ? stored.progress : {},
+        addons: Array.isArray(stored.addons) ? stored.addons.filter(addon => addon && addon.url && Array.isArray(addon.resources)).slice(0, 8) : [],
+        country: /^(?:[A-Z]{2}|device|world)$/.test(stored.country || '') ? stored.country : 'device'
       };
     } catch (_) {
-      return {saved: [], progress: {}};
+      return {saved: [], progress: {}, addons: [], country: 'device'};
     }
   }
   function persist() {
@@ -78,10 +85,10 @@
       (tab ? '<button class="text-button" data-action="tab" data-tab="' + esc(tab) + '">View all ' + esc(catalog.sectionNames[tab].toLowerCase()) + '</button>' : '') +
       '</div><div class="rail">' + items.map(card).join('') + '</div></section>';
   }
-  function providerLinks(category, query) {
-    const options = catalog.providers.filter(provider => !category || category === 'all' || provider.category === category || provider.category === 'all');
-    return '<div class="provider-list">' + options.filter(provider => !query || provider.search).map(provider =>
-      link(esc(provider.name) + '<small>' + esc(provider.caption) + '</small>', query ? provider.search + encodeURIComponent(query) : provider.href, 'provider')).join('') + '</div>';
+  function providerLinks(category) {
+    const options = catalog.providers.filter(provider => !category || provider.category === category || provider.category === 'all');
+    return '<div class="provider-list">' + options.map(provider =>
+      link(esc(provider.name) + '<small>' + esc(provider.caption) + '</small>', provider.href, 'provider')).join('') + '</div>';
   }
   function metaLine(item, includeGenre) {
     return '<p class="meta">' + [item.year, includeGenre && item.genre, item.format].filter(Boolean).map(label => '<span>' + esc(label) + '</span>').join('') + '</p>';
@@ -91,49 +98,123 @@
     return record && record.duration > 0 && record.time > 5 && record.time / record.duration < .96;
   }
   function playButton(item) {
-    return action('<span class="play-icon" aria-hidden="true"></span>' + (resumable(item) ? 'Resume' : 'Watch now'), 'play', ' primary', item);
+    const playIcon = '<span class="play-icon" aria-hidden="true"></span>';
+    if (item.kind === 'external') return link(playIcon + 'Open broadcaster', item.url, 'action primary');
+    return action(playIcon + (item.kind === 'live' ? 'Watch live' : resumable(item) ? 'Resume' : 'Watch now'), 'play', ' primary', item);
+  }
+  function installedAddon(item) {
+    return item.addon && data.addons.find(addon => addon.url === item.addon.url);
+  }
+  function categoryItems(tab) {
+    return mergeResults(catalog.titles.concat(state.addonCatalog, state.library[tab] || []).filter(item => item.category === tab));
+  }
+  function catalogShelves() {
+    return shelf('Free movies', categoryItems('movies').slice(0, 18), 'movies') +
+      shelf('Free anime', categoryItems('anime').slice(0, 18), 'anime') +
+      shelf('Free cartoons', categoryItems('cartoons').slice(0, 18), 'cartoons') +
+      shelf('Free TV shows', categoryItems('shows').slice(0, 18), 'shows');
   }
   function renderHome() {
     const hero = catalog.titles[0];
-    const watching = Object.values(data.progress).filter(record => record && record.item && resumable(record.item))
+    const watching = Object.values(data.progress).filter(record => record && record.item && resumable(record.item) && (!record.item.addon || installedAddon(record.item)))
       .sort((a, b) => b.updated - a.updated).map(record => record.item);
     return '<section class="hero"><div class="hero-image"></div><div class="hero-copy">' +
       '<p class="kicker">Featured open film</p><h1>' + esc(hero.title) + '</h1>' +
       metaLine(hero, true) + '<p class="hero-description">' + esc(hero.description) + '</p><div class="actions">' +
       playButton(hero) + action('Details', 'detail', '', hero) + '</div></div></section>' +
       '<div class="shelves">' + shelf('Continue watching', watching.slice(0, 12)) +
-      shelf('Free to watch', catalog.titles.slice(1, 9)) +
-      shelf('Movies', catalog.titles.filter(item => item.category === 'movies'), 'movies') +
-      shelf('Anime', catalog.titles.filter(item => item.category === 'anime'), 'anime') +
-      shelf('Cartoons', catalog.titles.filter(item => item.category === 'cartoons'), 'cartoons') + '</div>';
+      shelf('Open movie library', catalog.titles.filter(item => item.kind === 'archive' || item.kind === 'file').slice(0, 12)) +
+      '<div id="home-catalog" class="shelves">' + catalogShelves() + '</div></div>';
   }
   function renderCategory(tab) {
     const descriptions = {
-      movies: 'Full-length films, Filipino favorites and live-action shorts.',
+      movies: 'Free full-length films, Filipino favorites and open movie archives.',
       anime: 'Licensed anime series and episodes.',
-      cartoons: 'Animated shorts, TV episodes and family favorites.'
+      cartoons: 'Animated shorts, TV episodes and family favorites.',
+      shows: 'Free series and episodes from official channels and your add-ons.'
     };
-    const items = catalog.titles.filter(item => item.category === tab);
     return '<div class="page"><h1 class="page-title">' + catalog.sectionNames[tab] + '</h1><p class="page-copy">' + descriptions[tab] + '</p>' +
-      '<div class="grid">' + items.map(card).join('') + '</div><section class="section"><h2>More to browse</h2>' + providerLinks(tab) + '</section></div>';
+      '<div id="category-catalog">' + categoryGrid(tab) + '</div><section class="section"><h2>Free streaming services</h2>' + providerLinks(tab) + '</section></div>';
+  }
+  function categoryGrid(tab) {
+    const items = categoryItems(tab);
+    return items.length ? '<div class="grid">' + items.map(card).join('') + '</div>' :
+      '<p class="empty">No verified free videos in this catalog yet.</p>' +
+      '<button class="action" data-action="tab" data-tab="addons">Manage add-ons</button>';
+  }
+  function selectedCountry() {
+    return data.country === 'device' ? tv.defaultCountry() : data.country;
+  }
+  function channelsFor(country) {
+    const channels = country === 'world' ? Object.values(state.tvChannels).reduce((all, items) => all.concat(items), tv.known(country)) :
+      state.tvChannels[country] || tv.known(country);
+    return mergeResults(channels);
+  }
+  function tvCatalog() {
+    const country = selectedCountry();
+    const live = state.tvMode === 'live';
+    const sources = live ? channelsFor(country) : categoryItems('shows').filter(item => tv.showMatches(item, country));
+    return '<div class="filters" aria-label="TV views">' +
+      '<button data-action="tv-mode" data-mode="live" aria-pressed="' + live + '">Live channels</button>' +
+      '<button data-action="tv-mode" data-mode="shows" aria-pressed="' + !live + '">TV shows</button></div>' +
+      '<section class="section tv-list"><h2>' + (live ? 'Live channels' : 'Free TV shows') + '</h2>' +
+      (sources.length ? '<div class="grid">' + sources.map(card).join('') + '</div>' :
+        '<p class="empty">' + (live ? 'No public live channels found for this country.' : 'No free shows listed for this country.') + '</p>') +
+      (live && state.tvLoading.has(country) ? '<p class="status" role="status">Checking public live channels…</p>' : '') +
+      '</section>';
+  }
+  function renderTV() {
+    const country = tv.nameFor(selectedCountry());
+    return '<div class="page"><h1 class="page-title">TV</h1>' +
+      '<p class="page-copy">Browse free shows and public live channels by country. Streaming access varies by region.</p>' +
+      '<button class="action" data-action="countries">Country · ' + esc(country) + (data.country === 'device' ? ' (device)' : '') + '</button>' +
+      '<div id="category-catalog">' + tvCatalog() + '</div></div>';
+  }
+  function loadChannels() {
+    const country = selectedCountry();
+    if (state.tvMode !== 'live' || state.tvChannels[country] || state.tvLoading.has(country)) return;
+    state.tvLoading.add(country);
+    refreshCatalog();
+    addons.limited(signal => tv.load(country, signal), 8000).then(result => {
+      state.tvChannels[country] = result;
+    }).catch(() => {}).then(() => {
+      state.tvLoading.delete(country);
+      refreshCatalog();
+    });
   }
   function renderSaved() {
+    const available = data.saved.filter(item => !item.addon || installedAddon(item));
     return '<div class="page"><h1 class="page-title">My List</h1><p class="page-copy">Titles saved on this TV or browser.</p>' +
-      (data.saved.length ? '<div class="grid">' + data.saved.map(card).join('') + '</div>' :
+      (available.length ? '<div class="grid">' + available.map(card).join('') + '</div>' :
         '<p class="empty">Open a title and choose Add to My List.</p>' + action('Browse titles', 'home')) + '</div>';
   }
-  function keyboardKeys() {
-    return 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'.split('').map(key => '<button type="button" data-action="key" data-key="' + key + '">' + key + '</button>').join('') +
-      '<button class="wide" type="button" data-action="key" data-key="space">Space</button>' +
+  function keyboardKeys(url) {
+    const alphabet = url && !state.keyboardUppercase ? 'abcdefghijklmnopqrstuvwxyz' : 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    return (alphabet + '0123456789' + (url ? ':/.-_?&=%+~@#' : '')).split('').map(key =>
+      '<button type="button" data-action="key" data-key="' + esc(key) + '">' + esc(key) + '</button>').join('') +
+      (url ? '<button class="wide" type="button" data-action="shift">Shift</button>' : '<button class="wide" type="button" data-action="key" data-key="space">Space</button>') +
       '<button class="wide" type="button" data-action="key" data-key="delete">Delete</button>';
   }
   function renderSearch() {
-    return '<div class="page"><h1 class="page-title">Search</h1><p class="page-copy">Find a title, series or genre across the catalog and open video libraries.</p>' +
-      '<form id="search-form" class="search-box" role="search"><input id="search-input" type="search" maxlength="120" aria-label="Search titles" placeholder="Try SPY × FAMILY or Filipino drama" value="' + esc(state.query) + '" autocomplete="off">' +
+    return '<div class="page"><h1 class="page-title">Search</h1><p class="page-copy">Find free titles across open video libraries and your add-ons.</p>' +
+      '<form id="search-form" class="search-box" role="search"><input id="search-input" type="search" maxlength="120" aria-label="Search titles" placeholder="Try Frieren, Dressed to Kill or Filipino drama" value="' + esc(state.query) + '" autocomplete="off">' +
       '<button id="keyboard-toggle" class="action" type="button" data-action="keyboard" aria-controls="keyboard" aria-pressed="' + state.keyboard + '">TV keyboard</button>' +
       '<button type="submit" class="action primary">Search</button></form>' +
       '<div id="keyboard" class="keyboard"' + (state.keyboard ? '' : ' hidden') + '>' + keyboardKeys() + '</div>' +
       '<div id="results"></div></div>';
+  }
+  function renderAddons() {
+    return '<div class="page"><h1 class="page-title">Add-ons</h1><p class="page-copy">Paste a Stremio-compatible HTTPS manifest URL to add its free streams to ZukiBox.</p>' +
+      '<form id="addon-form" class="search-box"><input id="addon-input" type="url" inputmode="url" aria-label="Manifest URL" autocomplete="off" maxlength="2400" placeholder="https://provider.example/manifest.json" value="' + esc(state.addonInput) + '">' +
+      '<button id="keyboard-toggle" class="action" type="button" data-action="keyboard" aria-controls="keyboard" aria-pressed="' + state.keyboard + '">TV keyboard</button>' +
+      '<button type="submit" class="action primary"' + (state.installing ? ' disabled' : '') + '>' + (state.installing ? 'Checking…' : 'Add') + '</button></form>' +
+      '<div id="keyboard" class="keyboard"' + (state.keyboard ? '' : ' hidden') + '>' + keyboardKeys(true) + '</div>' +
+      '<p class="status" role="status">' + esc(state.addonStatus) + '</p>' +
+      '<section class="section"><h2>Installed add-ons</h2>' + (data.addons.length ?
+        '<div class="addon-list">' + data.addons.map(entry => '<article class="addon-entry"><div><h3>' + esc(entry.name) + '</h3><p>' +
+          esc(entry.description || new URL(entry.url).host) + '</p></div><button class="action" data-action="remove-addon" data-id="' +
+          esc(entry.id) + '" aria-label="Remove ' + esc(entry.name) + '">Remove</button></article>').join('') + '</div>' :
+        '<p class="empty">No add-ons installed.</p>') + '</section></div>';
   }
   function render() {
     const tabs = navbar.querySelectorAll('.tabs button, .tools button');
@@ -143,6 +224,8 @@
     });
     if (state.tab === 'home') browse.innerHTML = renderHome();
     else if (state.tab === 'saved') browse.innerHTML = renderSaved();
+    else if (state.tab === 'addons') browse.innerHTML = renderAddons();
+    else if (state.tab === 'shows') browse.innerHTML = renderTV();
     else if (state.tab === 'search') {
       browse.innerHTML = renderSearch();
       renderResults();
@@ -153,7 +236,8 @@
   function mergeResults(items) {
     const results = new Map();
     items.forEach(item => {
-      const key = catalog.norm(item.title);
+      const live = item.kind === 'live' || item.kind === 'external' && item.id.startsWith('live-');
+      const key = [catalog.norm(item.title), item.year || '', item.category, live ? item.country : ''].join('|');
       if (!results.has(key)) results.set(key, item);
     });
     return Array.from(results.values());
@@ -171,8 +255,8 @@
     panel.innerHTML = '<div class="filters" aria-label="Search categories">' + Object.entries(filters).map(entry =>
       '<button data-action="filter" data-filter="' + esc(entry[0]) + '" aria-pressed="' + (category === entry[0]) + '">' + esc(entry[1]) + '</button>').join('') + '</div>' +
       '<p class="status" role="status">' + esc(state.searchStatus || (query ? '' : 'Browse the catalog or enter a title.')) + '</p>' +
-      (count ? '<div class="grid">' + results.map(card).join('') + '</div>' : (query && !state.searchBusy ? '<p class="empty">No free video matched this search.</p>' : '')) +
-      (query && !state.searchBusy ? '<section class="section"><h2>Search providers</h2>' + providerLinks(category, query) + '</section>' : '');
+      (count ? '<div class="grid">' + results.map(card).join('') + '</div>' : (query && !state.searchBusy ?
+        '<p class="empty">No free stream found for this search.</p><button class="action" data-action="tab" data-tab="addons">Manage add-ons</button>' : ''));
     wireImages(panel);
     if (focusKey) {
       const target = Array.from(panel.querySelectorAll('[data-action]')).find(button => actionKey(button) === focusKey);
@@ -184,15 +268,16 @@
     clearTimeout(state.searchTimer);
     if (state.searchJob) state.searchJob.cancel();
     const query = state.query.trim();
-    const local = query ? catalog.titles.filter(item => catalog.match(item, query)).sort((a, b) => catalog.match(b, query) - catalog.match(a, query)) : catalog.titles;
+    const available = mergeResults(catalog.titles.concat(state.addonCatalog, state.library.movies || [], state.library.cartoons || [], channelsFor('world')));
+    const local = query ? available.filter(item => catalog.match(item, query)).sort((a, b) => catalog.match(b, query) - catalog.match(a, query)) : available;
     const cacheKey = catalog.norm(query);
     const cached = state.searchCache.get(cacheKey);
     state.results = cached ? mergeResults(local.concat(cached)) : local;
     state.searchBusy = query.length >= 2 && !cached;
-    state.searchStatus = state.searchBusy ? 'Checking Internet Archive and Wikimedia Commons…' :
-      query.length === 1 ? 'Enter at least two characters to search open libraries.' : cached ? 'Results from the catalog and open libraries.' : '';
+    state.searchStatus = state.searchBusy ? 'Checking free streaming sources…' :
+      query.length === 1 ? 'Enter two or more characters.' : cached ? 'Free results from the catalog and connected sources.' : '';
     renderResults();
-    if (state.searchBusy) state.searchTimer = setTimeout(() => searchOnline(query, cacheKey), now ? 0 : 380);
+    if (state.searchBusy) state.searchTimer = setTimeout(() => searchOnline(query, cacheKey), now ? 0 : 550);
   }
 
   function searchOnline(query, cacheKey) {
@@ -208,8 +293,15 @@
 
     const signal = controller && controller.signal || undefined;
     const requests = [catalog.searchArchive(query, signal), catalog.searchCommons(query, signal)];
-    const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), 6500); });
-    const settled = requests.map(request => Promise.race([request.catch(() => null), timeout]));
+    if (data.addons.length) requests.push(addons.find(data.addons, query, signal));
+    const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), 11000); });
+    const settled = requests.map(request => Promise.race([request.catch(() => null), timeout]).then(items => {
+      if (!cancelled && state.searchJob === job && items && items.length) {
+        state.results = mergeResults(state.results.concat(items)).sort((a, b) => catalog.match(b, query) - catalog.match(a, query));
+        renderResults();
+      }
+      return items;
+    }));
     Promise.all(settled).then(sources => {
       clearTimeout(timer);
       if (controller) controller.abort();
@@ -224,11 +316,88 @@
         state.searchCache.set(cacheKey, remote);
       }
       state.results = mergeResults(state.results.concat(remote));
-      state.searchStatus = failures === 0 ? 'Results from the catalog and open libraries.' :
-        failures === 1 ? 'One open library is unavailable. Results from other sources are shown.' :
-        'Open libraries are unavailable. Showing the built-in catalog.';
+      state.searchStatus = failures === 0 ? 'Free results from the catalog and connected sources.' :
+        failures < requests.length ? 'Some sources are unavailable. Showing results from sources that responded.' :
+        'Online sources are unavailable. Showing saved catalog results.';
       renderResults();
     });
+  }
+
+  function refreshCatalog() {
+    const panel = document.getElementById(state.tab === 'home' ? 'home-catalog' : 'category-catalog');
+    if (!panel || state.modal) return;
+    const current = document.activeElement;
+    const key = panel.contains(current) ? actionKey(current) : '';
+    const rails = Array.from(panel.querySelectorAll('.rail')).map(rail => rail.scrollLeft);
+    panel.innerHTML = state.tab === 'home' ? catalogShelves() : state.tab === 'shows' ? tvCatalog() : categoryGrid(state.tab);
+    Array.from(panel.querySelectorAll('.rail')).forEach((rail, index) => { rail.scrollLeft = rails[index] || 0; });
+    wireImages(panel);
+    if (key) focus(Array.from(panel.querySelectorAll('[data-action]')).find(node => actionKey(node) === key), false);
+  }
+
+  function loadLibraries() {
+    ['movies', 'cartoons'].forEach(category => {
+      addons.limited(signal => catalog.searchArchive('', signal, category), 8500).then(items => {
+        state.library[category] = items;
+        refreshCatalog();
+      }).catch(() => {});
+    });
+  }
+
+  function reloadAddons() {
+    const generation = ++state.addonGeneration;
+    state.addonCatalog = [];
+    state.searchCache.clear();
+    clearTimeout(state.searchTimer);
+    if (state.searchJob) state.searchJob.cancel();
+    state.searchJob = null;
+    state.searchBusy = false;
+    state.results = [];
+    if (state.tab === 'search') scheduleSearch(state.query, true);
+    if (!data.addons.length) return;
+    addons.limited(signal => addons.find(data.addons, '', signal), 12000).then(items => {
+      if (generation !== state.addonGeneration) return;
+      state.addonCatalog = items;
+      refreshCatalog();
+    }).catch(() => {});
+  }
+
+  function addSource() {
+    const input = document.getElementById('addon-input');
+    if (!input || state.installing) return;
+    const value = input.value.trim();
+    state.addonInput = value;
+    state.installing = true;
+    state.addonStatus = 'Checking the manifest…';
+    render();
+    focus(document.getElementById('addon-input'), false);
+    addons.install(value).then(entry => {
+      const existing = data.addons.findIndex(addon => addon.id === entry.id || addon.url === entry.url);
+      if (existing !== -1) data.addons.splice(existing, 1, entry);
+      else if (data.addons.length < 8) data.addons.push(entry);
+      else throw new Error('Remove an add-on before adding another.');
+      persist();
+      reloadAddons();
+      state.addonInput = '';
+      state.addonStatus = entry.name + ' added. Search can now check its streams.';
+    }).catch(error => {
+      state.addonStatus = error.message || 'The add-on could not be installed.';
+    }).then(() => {
+      state.installing = false;
+      if (state.tab === 'addons') {
+        render();
+        focus(document.getElementById('addon-input'), false);
+      }
+    });
+  }
+
+  function removeSource(id) {
+    data.addons = data.addons.filter(addon => addon.id !== id);
+    persist();
+    reloadAddons();
+    state.addonStatus = 'Add-on removed.';
+    render();
+    focus(browse.querySelector('[data-action="remove-addon"]') || document.getElementById('addon-input'), false);
   }
 
   function wireImages(root) {
@@ -254,7 +423,8 @@
     scrollTop();
     const nav = navbar.querySelector('.tabs [data-tab="' + tab + '"], .tools [data-tab="' + tab + '"]');
     if (nav) focus(nav, false);
-    if (tab === 'search' && state.results.length === 0 && !state.query) scheduleSearch('', true);
+    if (tab === 'search' && state.results.length === 0) scheduleSearch(state.query, true);
+    if (tab === 'shows') loadChannels();
   }
   function openModal(kind, item, fromHistory) {
     if (!fromHistory) history.pushState({zukiboxTab: state.tab, modal: kind, itemId: item && item.id}, '', location.href);
@@ -275,6 +445,8 @@
     overlay.scrollTop = 0;
     if (kind === 'detail') showDetail(item);
     else if (kind === 'player') showPlayer(item);
+    else if (kind === 'episodes') showEpisodes(item);
+    else if (kind === 'countries') showCountries();
     else showHelp();
   }
   function closeModal(fromHistory) {
@@ -303,7 +475,7 @@
   }
   function actionKey(element) {
     if (!element || !element.dataset.action) return '';
-    return [element.dataset.action, element.dataset.id, element.dataset.tab, element.dataset.filter].join('|');
+    return [element.dataset.action, element.dataset.id, element.dataset.tab, element.dataset.filter, element.dataset.mode, element.dataset.country].join('|');
   }
   function closeButton() {
     return '<button class="action close" data-action="close" aria-label="Close">Close</button>';
@@ -317,18 +489,61 @@
       '<p class="source-label">Source · ' + esc(item.provider) +
       (item.credit ? ' · ' + (https(item.license) ? link(esc(item.credit), item.license, 'license') : esc(item.credit)) : '') + '</p>' +
       '<div class="actions">' + playButton(item) + action(saved ? 'Remove from My List' : 'Add to My List', 'save', '', item) +
+      (item.addon && item.episodeInfo && installedAddon(item) ? action('More episodes', 'episodes', '', item) : '') +
       link('Open source', item.url, 'action') + '</div></div></section>';
     wireImages(overlay);
-    focus(overlay.querySelector('[data-action="play"]'), false);
+    focus(overlay.querySelector('.actions .primary'), false);
   }
   function showHelp() {
     overlay.innerHTML = '<section class="dialog help" role="dialog" aria-modal="true" aria-labelledby="dialog-title"><div class="dialog-head">' +
       '<h2 id="dialog-title">Remote &amp; sources</h2>' + closeButton() + '</div><dl><dt>Directional pad</dt><dd>Move between tabs, titles and player controls.</dd>' +
       '<dt>OK</dt><dd>Open the highlighted title or select a control.</dd><dt>Back</dt><dd>Return to the previous screen.</dd>' +
       '<dt>TV keyboard</dt><dd>Use the directional pad to type a search.</dd></dl>' +
-      '<p>Free titles come from official uploads and open video libraries. Provider availability varies by region. If an embedded upload is blocked, Open source takes you to the provider.</p>' +
+      '<p>Free titles come from open film libraries, official uploads, and the add-ons you install. Regional availability and ad requirements depend on the source.</p>' +
       providerLinks() + '</section>';
     focus(overlay.querySelector('[data-action="close"]'), false);
+  }
+
+  function showEpisodes(item) {
+    const provider = installedAddon(item);
+    if (!provider) return;
+    overlay.innerHTML = '<section class="dialog help" role="dialog" aria-modal="true" aria-labelledby="dialog-title">' +
+      '<div class="dialog-head"><h2 id="dialog-title">' + esc(item.title) + ' episodes</h2>' + closeButton() + '</div>' +
+      '<p class="status" role="status">Loading episodes…</p><div class="episode-list"></div></section>';
+    const status = overlay.querySelector('.status');
+    const list = overlay.querySelector('.episode-list');
+    focus(overlay.querySelector('[data-action="close"]'), false);
+    addons.episodes(provider, item).then(episodes => {
+      if (!list.isConnected) return;
+      status.textContent = episodes.length ? 'Select an episode to check its free streams.' : 'This add-on did not list more episodes.';
+      list.innerHTML = episodes.map((episode, index) => '<button class="action" data-episode="' + index + '">' +
+        esc([episode.season && 'S' + episode.season, episode.number && 'E' + episode.number, episode.name].filter(Boolean).join(' ') ||
+          'Episode ' + (index + 1)) + '</button>').join('');
+      list.addEventListener('click', event => {
+        const button = event.target.closest('[data-episode]');
+        if (!button || list.dataset.checking) return;
+        const episode = episodes[Number(button.dataset.episode)];
+        list.dataset.checking = 'true';
+        status.textContent = 'Checking free streams…';
+        addons.watchEpisode(provider, item, episode).then(video => {
+          if (!list.isConnected) return;
+          indexed.set(video.id, video);
+          openModal('player', video);
+        }).catch(error => {
+          if (list.isConnected) status.textContent = error.message;
+        }).then(() => { delete list.dataset.checking; });
+      });
+    }).catch(error => { if (list.isConnected) status.textContent = error.message || 'Episodes are unavailable.'; });
+  }
+
+  function showCountries() {
+    const options = [{code: 'device', name: 'Device region · ' + tv.nameFor(tv.defaultCountry())},
+      {code: 'world', name: 'All countries'}].concat(tv.countries());
+    overlay.innerHTML = '<section class="dialog help countries" role="dialog" aria-modal="true" aria-labelledby="dialog-title">' +
+      '<div class="dialog-head"><h2 id="dialog-title">TV country</h2>' + closeButton() + '</div><div class="country-list">' +
+      options.map(option => '<button class="action" data-action="select-country" data-country="' + esc(option.code) +
+        '" aria-pressed="' + (option.code === data.country) + '">' + esc(option.name) + '</button>').join('') + '</div></section>';
+    focus(overlay.querySelector('[aria-pressed="true"]') || overlay.querySelector('[data-action="close"]'));
   }
 
   function showPlayer(item) {
@@ -336,12 +551,13 @@
     overlay.innerHTML = '<section class="dialog player-shell" role="dialog" aria-modal="true" aria-labelledby="dialog-title">' +
       '<div class="dialog-head"><div><p class="kicker">' + esc(item.provider) + '</p><h2 id="dialog-title">' + esc(item.title) + '</h2></div>' +
       closeButton() + '</div><div id="player-frame" class="player-frame"></div>' +
-      '<div class="actions player-tools">' + action('Play', 'toggle-play', ' primary') + action('−10 sec', 'rewind') +
-      action('+10 sec', 'forward') + action('Full screen', 'fullscreen') + link('Open source', item.url, 'action') +
+      '<div class="actions player-tools">' + action('Play', 'toggle-play', ' primary') +
+      (item.kind === 'live' ? '' : action('−10 sec', 'rewind') + action('+10 sec', 'forward')) +
+      action('Full screen', 'fullscreen') + link('Open source', item.url, 'action') +
       '</div><p id="player-message" class="player-message" role="status">Loading video…</p></section>';
     const frame = document.getElementById('player-frame');
     const player = {
-      item, frame, control: null, timer: null, waiting: null, triedYoutube: false, video: null,
+      item, frame, control: null, timer: null, waiting: null, triedYoutube: false, video: null, sourceIndex: 0,
       controller: typeof AbortController === 'function' ? new AbortController() : null
     };
     state.player = player;
@@ -363,6 +579,23 @@
         if (player.controller) player.controller.abort();
         playerMessage('The archive is taking too long to respond. Try Open source.');
       }, 11000);
+    } else if (item.addon) {
+      const provider = installedAddon(item);
+      if (!provider) {
+        playerMessage('This add-on was removed.');
+        return;
+      }
+      addons.refreshStreams(provider, item).then(streams => {
+        if (state.player !== player) return;
+        if (!streams.length) {
+          playerMessage('This add-on has no compatible stream for this title right now.');
+          return;
+        }
+        player.item = Object.assign({}, item, {streams});
+        openVideo(player, streams[0].url);
+      }).catch(error => {
+        if (state.player === player) playerMessage(error.message || 'This add-on could not be reached.');
+      });
     } else if (item.direct) openVideo(player, item.direct);
     else openYoutube(player);
   }
@@ -379,7 +612,7 @@
     player.timer = setInterval(() => remember(player), 3000);
   }
   function remember(player) {
-    if (!player || !player.control) return;
+    if (!player || !player.control || player.item.kind === 'live') return;
     let time;
     let duration;
     try {
@@ -395,6 +628,35 @@
   }
   function resumePoint(item) { return resumable(item) ? data.progress[item.id].time : 0; }
 
+  function loadHls() {
+    if (window.Hls) return Promise.resolve(window.Hls);
+    if (!hlsApi) {
+      hlsApi = new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        const fail = () => {
+          clearTimeout(timer);
+          script.remove();
+          reject(new Error('The live player is unavailable.'));
+        };
+        const timer = setTimeout(fail, 8500);
+        script.src = 'https://cdn.jsdelivr.net/npm/hls.js@1.7.4/dist/hls.light.min.js';
+        script.integrity = 'sha384-vpNtFjJmrPAaL9LfqByx3MxTVjqrtQ6Ue6UVNnFeghNrhE0uvpydDr3tkTVcBgDz';
+        script.crossOrigin = 'anonymous';
+        script.onerror = fail;
+        script.onload = () => {
+          if (!window.Hls) { fail(); return; }
+          clearTimeout(timer);
+          resolve(window.Hls);
+        };
+        document.head.appendChild(script);
+      }).catch(error => {
+        hlsApi = null;
+        throw error;
+      });
+    }
+    return hlsApi;
+  }
+
   function openVideo(player, url) {
     clearTimeout(player.waiting);
     const src = https(url);
@@ -403,7 +665,7 @@
     video.setAttribute('playsinline', '');
     video.setAttribute('tabindex', '-1');
     video.preload = 'metadata';
-    video.src = src;
+    const hlsStream = /\.m3u8(?:[?#]|$)/i.test(src);
     player.video = video;
     player.frame.appendChild(video);
     player.control = {
@@ -416,7 +678,7 @@
     video.addEventListener('loadedmetadata', () => {
       if (state.player !== player) return;
       clearTimeout(player.waiting);
-      player.control.seek(resumePoint(player.item));
+      if (player.item.kind !== 'live') player.control.seek(resumePoint(player.item));
       updatePlayButton(false);
       playerMessage('');
       video.play().catch(() => {
@@ -432,14 +694,35 @@
       player.video = null;
       player.control = null;
       video.remove();
-      if (player.item.videoId && !player.triedYoutube) openYoutube(player);
+      if (player.hls) {
+        player.hls.destroy();
+        player.hls = null;
+      }
+      const sources = player.item.streams;
+      if (sources && player.sourceIndex + 1 < sources.length) {
+        player.sourceIndex++;
+        playerMessage('Trying the next stream…');
+        openVideo(player, sources[player.sourceIndex].url);
+      } else if (player.item.videoId && !player.triedYoutube) openYoutube(player);
       else {
         updatePlayButton(false);
-        playerMessage('This stream could not play on this device. Try Open source.');
+        playerMessage(player.item.url ? 'This stream could not play on this device. Try Open source.' :
+          'This stream could not play on this device.');
       }
     };
     video.addEventListener('error', failed);
-    player.waiting = setTimeout(failed, 11000);
+    player.waiting = setTimeout(failed, hlsStream ? 20000 : 11000);
+    if (hlsStream && !video.canPlayType('application/vnd.apple.mpegurl')) {
+      loadHls().then(Hls => {
+        if (state.player !== player || player.video !== video) return;
+        if (!Hls.isSupported()) { failed(); return; }
+        const hls = new Hls();
+        player.hls = hls;
+        hls.on(Hls.Events.ERROR, (_, event) => { if (event.fatal) failed(); });
+        hls.attachMedia(video);
+        hls.loadSource(src);
+      }).catch(failed);
+    } else video.src = src;
     startProgress(player);
   }
 
@@ -539,6 +822,7 @@
     clearTimeout(player.waiting);
     remember(player);
     if (player.controller) player.controller.abort();
+    if (player.hls) player.hls.destroy();
     if (player.video) {
       player.video.pause();
       player.video.removeAttribute('src');
@@ -575,7 +859,7 @@
     }
     if (direction === 'down' && navbar.contains(active) && !state.modal) {
       const navBottom = navbar.getBoundingClientRect().bottom;
-      if (active.getBoundingClientRect().bottom > navBottom - 30 || window.innerWidth > 610) {
+      if (active.getBoundingClientRect().bottom > navBottom - 30 || window.innerWidth > 760) {
         focus(browse.querySelector('#keyboard-toggle, .hero .primary, .card, .action'));
         return;
       }
@@ -619,10 +903,12 @@
     focus(state.keyboard ? keys.querySelector('button') : toggle);
   }
   function typeKey(key) {
-    const input = document.getElementById('search-input');
-    const next = (key === 'delete' ? input.value.slice(0, -1) : input.value + (key === 'space' ? ' ' : key)).slice(0, 120);
+    const input = document.getElementById(state.tab === 'addons' ? 'addon-input' : 'search-input');
+    if (!input) return;
+    const next = (key === 'delete' ? input.value.slice(0, -1) : input.value + (key === 'space' ? ' ' : key)).slice(0, input.maxLength);
     input.value = next;
-    scheduleSearch(next, false);
+    if (state.tab === 'addons') state.addonInput = next;
+    else scheduleSearch(next, false);
   }
   function toggleSave(item) {
     const exists = data.saved.some(existing => existing.id === item.id);
@@ -678,7 +964,7 @@
     back: goBack,
     key(key, repeat) {
       const active = document.activeElement;
-      const input = active && active.id === 'search-input';
+      const input = active && active.tagName === 'INPUT';
       if (arrows[key]) {
         if (input && (key === 'ArrowLeft' || key === 'ArrowRight')) {
           const offset = key === 'ArrowLeft' ? -1 : 1;
@@ -686,7 +972,8 @@
           active.setSelectionRange(position, position);
         } else move(arrows[key]);
       } else if (key === 'Enter' && !repeat) {
-        if (input) scheduleSearch(active.value, true);
+        if (input && active.id === 'addon-input') addSource();
+        else if (input) scheduleSearch(active.value, true);
         else if (active && (active.tagName === 'BUTTON' || active.tagName === 'A')) active.click();
         else focus(browse.querySelector('.hero .primary') || navbar.querySelector('[aria-current]'));
       } else if (state.player && state.player.control) {
@@ -719,11 +1006,31 @@
       case 'home': go('home'); break;
       case 'detail': if (item) openModal('detail', item); break;
       case 'play': if (item) openModal('player', item); break;
+      case 'episodes': if (item && installedAddon(item)) openModal('episodes', item); break;
       case 'save': if (item) toggleSave(item); break;
       case 'close': closeModal(false); break;
       case 'help': openModal('help'); break;
       case 'keyboard': toggleKeyboard(); break;
       case 'key': typeKey(button.dataset.key); break;
+      case 'shift':
+        state.keyboardUppercase = !state.keyboardUppercase;
+        document.getElementById('keyboard').innerHTML = keyboardKeys(true);
+        focus(document.querySelector('[data-action="shift"]'));
+        break;
+      case 'remove-addon': removeSource(button.dataset.id); break;
+      case 'countries': openModal('countries'); break;
+      case 'select-country':
+        data.country = button.dataset.country;
+        persist();
+        state.refreshOnClose = true;
+        closeModal(false);
+        loadChannels();
+        break;
+      case 'tv-mode':
+        state.tvMode = button.dataset.mode;
+        refreshCatalog();
+        loadChannels();
+        break;
       case 'filter':
         state.filter = button.dataset.filter;
         renderResults();
@@ -744,8 +1051,14 @@
   });
   browse.addEventListener('input', event => {
     if (event.target.id === 'search-input') scheduleSearch(event.target.value, false);
+    else if (event.target.id === 'addon-input') state.addonInput = event.target.value;
   });
   browse.addEventListener('submit', event => {
+    if (event.target.id === 'addon-form') {
+      event.preventDefault();
+      addSource();
+      return;
+    }
     if (event.target.id !== 'search-form') return;
     event.preventDefault();
     scheduleSearch(document.getElementById('search-input').value, true);
@@ -782,7 +1095,7 @@
     const route = event.state || {};
     if (route.modal) {
       const item = indexed.get(route.itemId);
-      if (item || route.modal === 'help') openModal(route.modal, item, true);
+      if (item || route.modal === 'help' || route.modal === 'countries') openModal(route.modal, item, true);
       return;
     }
     if (state.modal) closeModal(true);
@@ -796,7 +1109,14 @@
   history.replaceState({zukiboxTab: state.tab}, '', location.href);
   if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
   render();
-  if (state.tab === 'search') scheduleSearch('', true);
+  loadLibraries();
+  reloadAddons();
+  tv.loadRegions().then(() => {
+    if (state.tab === 'shows' && !state.modal) {
+      render();
+      loadChannels();
+    }
+  });
   const androidApp = location.hostname === 'appassets.androidplatform.net';
   if (androidApp || matchMedia('(min-width: 800px)').matches) {
     focus(browse.querySelector('.hero .primary') || navbar.querySelector('[aria-current]'), false);
