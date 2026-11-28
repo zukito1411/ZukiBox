@@ -1,4 +1,4 @@
-const cacheName = 'zukibox-shell-v4';
+const cacheName = 'zukibox-shell-v6';
 const shell = ['./', 'index.html', 'style.css', 'catalog.js', 'addons.js', 'tv.js', 'regions.json', 'sources.js',
   'official-feeds.json', 'official-cache.json', 'app.js', 'manifest.webmanifest',
   'assets/zuki-logo.png', 'assets/icon.png', 'assets/icon-512.png', 'assets/scene.webp'];

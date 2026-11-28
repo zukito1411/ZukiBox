@@ -20,9 +20,14 @@
     tab: 'home', query: '', filter: 'all', results: [], keyboard: false, searchStatus: '', searchBusy: false,
     searchJob: null, searchTimer: null, player: null, returnFocus: null, modal: '', refreshOnClose: false,
     searchCache: new Map(), library: {}, automatic: {}, addonCatalog: [], addonGeneration: 0, addonInput: '',
+    builtInSources: [],
     keyboardUppercase: false, installing: false, addonStatus: '',
     tvMode: 'live', tvChannels: {}, tvLoading: new Set()
   };
+  const builtInAddons = addons.loadBuiltIns().then(loaded => {
+    state.builtInSources = loaded.sources;
+    return loaded.metadata;
+  });
   let youtubeApi;
   let hlsApi;
 
@@ -105,14 +110,17 @@
     return action(playIcon + (item.kind === 'live' ? 'Watch live' : resumable(item) ? 'Resume' : 'Watch now'), 'play', ' primary', item);
   }
   function installedAddon(item) {
-    return item.addon && data.addons.find(addon => addon.url === item.addon.url);
+    return item.addon && enabledAddons().find(addon => addon.url === item.addon.url);
+  }
+  function enabledAddons() {
+    return state.builtInSources.concat(data.addons.filter(addon => !state.builtInSources.some(source => source.url === addon.url)));
   }
   function categoryItems(tab) {
     return combinedCatalog().filter(item => item.category === tab);
   }
   function combinedCatalog() {
     const automatic = Object.values(state.automatic).reduce((all, items) => all.concat(items), []);
-    const all = automatic.concat(catalog.titles, state.addonCatalog, state.library.movies || [], state.library.cartoons || []);
+    const all = state.addonCatalog.concat(automatic, catalog.titles, state.library.movies || [], state.library.cartoons || []);
     const series = new Set(all.filter(item => item.kind === 'collection').map(item => item.category + ':' + catalog.norm(item.title)));
     return mergeResults(all.filter(item => item.kind !== 'external' &&
       (item.kind === 'collection' || !series.has(item.category + ':' + catalog.norm(item.title)))));
@@ -138,10 +146,10 @@
   function renderCategory(tab) {
     const category = tab === 'series' ? 'shows' : tab;
     const descriptions = {
-      movies: 'Free full-length films, Filipino favorites and open movie archives.',
-      anime: 'Licensed anime series and episodes.',
+      movies: 'Free full-length films from international sources and open movie archives.',
+      anime: 'Japanese animation, movies and episodes.',
       cartoons: 'Animated shorts, TV episodes and family favorites.',
-      shows: 'Free series, documentaries, and full episodes from official publishers.'
+      shows: 'Free series, documentaries, and full episodes from around the world.'
     };
     return '<div class="page"><h1 class="page-title">' + (tab === 'series' ? 'TV Series' : catalog.sectionNames[category]) +
       '</h1><p class="page-copy">' + descriptions[category] + '</p><div id="category-catalog">' + categoryGrid(category) + '</div></div>';
@@ -206,14 +214,14 @@
   }
   function renderSearch() {
     return '<div class="page"><h1 class="page-title">Search</h1><p class="page-copy">Find free movies, series, anime, cartoons, and live channels.</p>' +
-      '<form id="search-form" class="search-box" role="search"><input id="search-input" type="search" maxlength="120" aria-label="Search titles" placeholder="Try Frieren, Dressed to Kill or Filipino drama" value="' + esc(state.query) + '" autocomplete="off">' +
+      '<form id="search-form" class="search-box" role="search"><input id="search-input" type="search" maxlength="120" aria-label="Search titles" placeholder="Try Inception, One Piece or Sherlock" value="' + esc(state.query) + '" autocomplete="off">' +
       '<button id="keyboard-toggle" class="action" type="button" data-action="keyboard" aria-controls="keyboard" aria-pressed="' + state.keyboard + '">TV keyboard</button>' +
       '<button type="submit" class="action primary">Search</button></form>' +
       '<div id="keyboard" class="keyboard"' + (state.keyboard ? '' : ' hidden') + '>' + keyboardKeys() + '</div>' +
       '<div id="results"></div></div>';
   }
   function renderAddons() {
-    return '<div class="page"><h1 class="page-title">Add-ons</h1><p class="page-copy">Paste a Stremio-compatible HTTPS manifest URL to add its free streams to ZukiBox.</p>' +
+    return '<div class="page"><h1 class="page-title">Manage add-ons</h1><p class="page-copy">Built-in sources load automatically. You can also add a personal Stremio-compatible HTTPS manifest.</p>' +
       '<form id="addon-form" class="search-box"><input id="addon-input" type="url" inputmode="url" aria-label="Manifest URL" autocomplete="off" maxlength="2400" placeholder="https://provider.example/manifest.json" value="' + esc(state.addonInput) + '">' +
       '<button id="keyboard-toggle" class="action" type="button" data-action="keyboard" aria-controls="keyboard" aria-pressed="' + state.keyboard + '">TV keyboard</button>' +
       '<button type="submit" class="action primary"' + (state.installing ? ' disabled' : '') + '>' + (state.installing ? 'Checking…' : 'Add') + '</button></form>' +
@@ -317,14 +325,17 @@
     state.searchJob = job;
 
     const signal = controller && controller.signal || undefined;
-    const requests = [catalog.searchArchive(query, signal), catalog.searchCommons(query, signal), sources.nasaCatalog(query, signal)];
-    if (data.addons.length) requests.push(addons.find(data.addons, query, signal));
-    const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), 11000); });
-    const settled = requests.map(request => Promise.race([request.catch(() => null), timeout]).then(items => {
+    function publish(items) {
       if (!cancelled && state.searchJob === job && items && items.length) {
         state.results = mergeResults(state.results.concat(items)).sort((a, b) => catalog.match(b, query) - catalog.match(a, query));
         renderResults();
       }
+    }
+    const requests = [catalog.searchArchive(query, signal), catalog.searchCommons(query, signal), sources.nasaCatalog(query, signal)];
+    requests.push(builtInAddons.then(metadata => cancelled ? [] : addons.find(enabledAddons(), query, signal, metadata, publish)));
+    const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), 22000); });
+    const settled = requests.map(request => Promise.race([request.catch(() => null), timeout]).then(items => {
+      publish(items);
       return items;
     }));
     Promise.all(settled).then(sources => {
@@ -393,11 +404,19 @@
     state.searchBusy = false;
     state.results = [];
     if (state.tab === 'search') scheduleSearch(state.query, true);
-    if (!data.addons.length) return;
-    addons.limited(signal => addons.find(data.addons, '', signal), 12000).then(items => {
+    function publish(items) {
       if (generation !== state.addonGeneration) return;
-      state.addonCatalog = items;
+      state.addonCatalog = mergeResults(state.addonCatalog.concat(items));
       refreshCatalog();
+      if (state.tab === 'search' && !state.modal) {
+        state.results = mergeResults(state.results.concat(items.filter(item => !state.query.trim() || catalog.match(item, state.query))));
+        renderResults();
+      }
+    }
+    builtInAddons.then(metadata => {
+      if (generation !== state.addonGeneration || !enabledAddons().length) return;
+      if (state.tab === 'saved' && !state.modal) render();
+      return addons.limited(signal => addons.find(enabledAddons(), '', signal, metadata, publish), 24000);
     }).catch(() => {});
   }
 
@@ -539,8 +558,8 @@
       '<h2 id="dialog-title">Remote &amp; sources</h2>' + closeButton() + '</div><dl><dt>Directional pad</dt><dd>Move between tabs, titles and player controls.</dd>' +
       '<dt>OK</dt><dd>Open the highlighted title or select a control.</dd><dt>Back</dt><dd>Return to the previous screen.</dd>' +
       '<dt>TV keyboard</dt><dd>Use the directional pad to type a search.</dd></dl>' +
-      '<p>Built-in catalogs update from official publishers and open film libraries. Regional availability and ads depend on the source.</p>' +
-      providerLinks() + '</section>';
+      '<p>Built-in add-ons, publishers, and open film libraries load automatically. Regional availability depends on the source.</p>' +
+      action('Manage add-ons', 'manage-addons') + providerLinks() + '</section>';
     focus(overlay.querySelector('[data-action="close"]'), false);
   }
 
@@ -637,8 +656,9 @@
         playerMessage('This add-on was removed.');
         return;
       }
-      addons.refreshStreams(provider, item).then(streams => {
+      addons.refreshStreams(provider, item).catch(() => []).then(streams => {
         if (state.player !== player) return;
+        if (!streams.length && item.streams) streams = item.streams;
         if (!streams.length) {
           playerMessage('This add-on has no compatible stream for this title right now.');
           return;
@@ -717,7 +737,8 @@
     video.setAttribute('playsinline', '');
     video.setAttribute('tabindex', '-1');
     video.preload = 'metadata';
-    const hlsStream = /\.m3u8(?:[?#]|$)/i.test(src);
+    const activeStream = player.item.streams && player.item.streams[player.sourceIndex];
+    const hlsStream = activeStream && activeStream.hls || /\.m3u8(?:[?#]|$)/i.test(src);
     player.video = video;
     player.frame.appendChild(video);
     player.control = {
@@ -1061,6 +1082,7 @@
     const item = button.dataset.id && indexed.get(button.dataset.id);
     switch (button.dataset.action) {
       case 'tab': go(button.dataset.tab); break;
+      case 'manage-addons': closeModal(true); go('addons'); break;
       case 'home': go('home'); break;
       case 'detail': if (item) openModal('detail', item); break;
       case 'play': if (item) openModal('player', item); break;

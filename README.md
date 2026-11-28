@@ -4,13 +4,15 @@ ZukiBox is a remote-friendly streaming app for Android TV and Google TV. Use the
 
 [Download the latest Android TV APK](https://github.com/zukito1411/ZukiBox/releases/latest/download/ZukiBox.apk)
 
-The built-in catalog combines Internet Archive, Wikimedia Commons, NASA+, Blender Studio, and official publisher feeds. The Anime catalog includes Muse Asia, Ani-One Philippines episodes, and Ani-One PH Collection multi-episode releases. ZukiBox checks these sources automatically and uses its own player for compatible feeds and the official embedded player for YouTube uploads. Search and playback availability depend on the source and region.
+The built-in catalog combines public Nuvio/Stremio-compatible manifests and open media libraries. PlavioHD and Animee's public Original Audio preset are checked automatically, and AnimePahe is queried when you search. Nuvio Catalog supplies international movie and series metadata, and ZukiBox only lists those results if a stream provider returns a compatible video. Stream links refresh when you start watching. The other sources include Internet Archive, Wikimedia Commons, NASA+, Blender Studio, and publisher feeds.
+
+Playback availability depends on the provider and region. The in-app player uses direct HTTPS video, including MP4 and HLS. Account prompts, premium links, and streams requiring custom request headers are filtered out.
 
 **Series** groups videos by show when the source identifies the series. Open an episode list to watch or use **Next episode** in the player. Run `python3 scripts/refresh-official-catalog.py` to refresh the public feed metadata bundled with the browser and Android builds.
 
 ## Optional add-ons
 
-Open **Add-ons**, paste a Stremio-compatible HTTPS `manifest.json` URL, and select **Add**. If the provider requires configuration, use its configured manifest URL. The add-on needs to allow cross-origin JSON requests and return direct HTTPS video streams that Android WebView can play. The TV keyboard is available for entering the URL with a remote.
+Open **Remote & sources** and choose **Manage add-ons**. Paste a Stremio-compatible HTTPS `manifest.json` URL and select **Add**. If the provider requires configuration, use its configured manifest URL. The add-on needs to allow cross-origin JSON requests and return direct HTTPS video streams that Android WebView can play. The TV keyboard is available for entering the URL with a remote.
 
 ZukiBox checks add-on catalogs and stream responses before showing a title. Stream-only add-ons can use Cinemeta title IDs to find matches.
 
