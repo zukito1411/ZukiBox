@@ -4,7 +4,7 @@
   const playlistRoot = 'https://iptv-org.github.io/iptv/countries/';
   const directory = new Map();
   const trustedHosts = [
-    'abscbn.com', 'abs-cbn.com', 'gmanetwork.com', 'net25.com', 'ptni.gov.ph', 'untvweb.com',
+    'abscbn.com', 'abs-cbn.com', 'gmanetwork.com', 'net25.com', 'ptni.gov.ph', 'untvweb.com', 'cltv36.tv',
     'nhk.or.jp', 'france24.com', 'dw.com', 'tv5monde.com', 'arirang.com', 'cna.asia', 'channelnewsasia.com', 'mediacorp.sg',
     'abc.net.au', 'cbc.ca', 'radio-canada.ca', 'citynews.ca', 'cbsnews.com', 'lineup.cbsivideo.com',
     'bbc.co.uk', 'bbci.co.uk', 'pbs.org', 'nasa.gov', 'radiotelevisionmarti.com', 'telesurenglish.net',

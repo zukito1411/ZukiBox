@@ -33,6 +33,7 @@ public final class MainActivity extends Activity {
 
     private FrameLayout root;
     private WebView web;
+    private OfficialCatalogFeeds officialFeeds;
     private View fullscreenView;
     private WebChromeClient.CustomViewCallback fullscreenCallback;
     private boolean ready;
@@ -41,6 +42,7 @@ public final class MainActivity extends Activity {
     @SuppressLint("SetJavaScriptEnabled")
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        officialFeeds = new OfficialCatalogFeeds(getAssets());
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
         web = new WebView(this);
@@ -60,7 +62,8 @@ public final class MainActivity extends Activity {
         web.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                return isApp(request.getUrl()) ? openAsset(request.getUrl()) : null;
+                if (!isApp(request.getUrl())) return null;
+                return "GET".equals(request.getMethod()) ? openAsset(request.getUrl()) : missingAsset();
             }
 
             @Override
@@ -115,6 +118,7 @@ public final class MainActivity extends Activity {
         String path = uri.getPath();
         if (path == null || "/".equals(path)) path = "/index.html";
         if (!path.matches("/[a-zA-Z0-9_./-]+") || path.contains("..")) return missingAsset();
+        if (officialFeeds.handles(path)) return officialFeeds.open(path);
 
         String mimeType = mimeType(path);
         if (mimeType == null) return missingAsset();

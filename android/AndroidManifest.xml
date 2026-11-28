@@ -9,12 +9,14 @@
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="false"
         android:banner="@drawable/zuki_tv_banner"
-        android:icon="@drawable/zuki_icon"
+        android:icon="@mipmap/zukibox_opaque"
+        android:roundIcon="@mipmap/zukibox_opaque"
         android:label="@string/app_name"
         android:theme="@style/Theme.ZukiBox"
         android:usesCleartextTraffic="false">
         <activity
             android:name=".MainActivity"
+            android:icon="@mipmap/zukibox_opaque"
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize"
             android:exported="true"
             android:screenOrientation="landscape">

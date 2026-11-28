@@ -4,9 +4,11 @@ ZukiBox is a remote-friendly streaming app for Android TV and Google TV. Use the
 
 [Download the latest Android TV APK](https://github.com/zukito1411/ZukiBox/releases/latest/download/ZukiBox.apk)
 
-The app searches Internet Archive, Wikimedia Commons, official free uploads, and installed add-ons. Search shows titles with a free source. Availability depends on the provider and region.
+The built-in catalog combines Internet Archive, Wikimedia Commons, NASA+, Blender Studio, and official publisher feeds. ZukiBox checks these sources automatically and uses its own player for compatible feeds and the official embedded player for YouTube uploads. Search and playback availability depend on the source and region.
 
-## Add-ons
+**Series** groups videos by show when the source identifies the series. Open an episode list to watch or use **Next episode** in the player. Run `python3 scripts/refresh-official-catalog.py` to refresh the public feed metadata bundled with the browser and Android builds.
+
+## Optional add-ons
 
 Open **Add-ons**, paste a Stremio-compatible HTTPS `manifest.json` URL, and select **Add**. If the provider requires configuration, use its configured manifest URL. The add-on needs to allow cross-origin JSON requests and return direct HTTPS video streams that Android WebView can play. The TV keyboard is available for entering the URL with a remote.
 

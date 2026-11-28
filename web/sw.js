@@ -1,5 +1,7 @@
-const cacheName = 'zukibox-shell-v3';
-const shell = ['./', 'index.html', 'style.css', 'catalog.js', 'addons.js', 'tv.js', 'regions.json', 'app.js', 'manifest.webmanifest', 'assets/zuki-logo.png', 'assets/icon.png', 'assets/icon-512.png', 'assets/scene.webp'];
+const cacheName = 'zukibox-shell-v4';
+const shell = ['./', 'index.html', 'style.css', 'catalog.js', 'addons.js', 'tv.js', 'regions.json', 'sources.js',
+  'official-feeds.json', 'official-cache.json', 'app.js', 'manifest.webmanifest',
+  'assets/zuki-logo.png', 'assets/icon.png', 'assets/icon-512.png', 'assets/scene.webp'];
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(shell)).then(() => self.skipWaiting()));
