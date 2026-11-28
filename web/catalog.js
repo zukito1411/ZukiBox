@@ -158,7 +158,7 @@
     'dan da dan': ['Dandadan'],
     'shangri la frontier': ['Shangrila Frontier']
   };
-  const isFeatureTitle = value => !/\b(?:official trailer|teaser trailer|official teaser|music video|behind the scenes|making of the movie|deleted scenes|movie clips?|movie review|movie recap|fan edit|interview with)\b/i.test(value) &&
+  const isFeatureTitle = value => !/\b(?:official trailer|teaser trailer|official teaser|music video|behind the scenes|making of the movie|deleted scenes|movie clips?|movie review|movie recap|fan edit|interview with|premiere special|red carpet premiere)\b/i.test(value) &&
     !/(?:[|·:–—-]\s*|\b(?:official|full)\s+)(?:trailer|teaser|recap|review|soundtrack|lyrics|excerpt)(?:\b|$)/i.test(value);
 
   function searchTopic(term) {

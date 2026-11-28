@@ -3,8 +3,11 @@
 
   const catalog = window.ZukiBoxCatalog;
   const addons = window.ZukiBoxAddons;
+  const vidsrc = window.ZukiBoxVidSrc;
   const tv = window.ZukiBoxTV;
   const sources = window.ZukiBoxSources;
+  const androidClient = location.hostname === 'appassets.androidplatform.net';
+  if (androidClient) vidsrc.warmup();
   const browse = document.getElementById('browse');
   const overlay = document.getElementById('overlay');
   const navbar = document.querySelector('.topbar');
@@ -81,7 +84,7 @@
   }
   function card(item) {
     indexed.set(item.id, item);
-    const metadata = [item.format, item.provider].filter(Boolean).join(' · ');
+    const metadata = [item.year, item.format, item.provider].filter(Boolean).join(' · ');
     return '<button class="card" data-action="detail" data-id="' + esc(item.id) + '" aria-label="' + esc(item.title + ' · ' + metadata) + '">' +
       art(item, false) + '<span class="card-text"><span class="card-title">' + esc(item.title) + '</span><span class="card-meta">' + esc(metadata) + '</span></span></button>';
   }
@@ -106,7 +109,9 @@
   }
   function playButton(item) {
     const playIcon = '<span class="play-icon" aria-hidden="true"></span>';
-    if (item.kind === 'collection') return action('Episodes', 'episodes', ' primary', item);
+    if (item.kind === 'collection' || item.vidsrc && item.vidsrc.type === 'tv' && !item.episodeInfo) {
+      return action('Episodes', 'episodes', ' primary', item);
+    }
     return action(playIcon + (item.kind === 'live' ? 'Watch live' : resumable(item) ? 'Resume' : 'Watch now'), 'play', ' primary', item);
   }
   function installedAddon(item) {
@@ -121,9 +126,7 @@
   function combinedCatalog() {
     const automatic = Object.values(state.automatic).reduce((all, items) => all.concat(items), []);
     const all = state.addonCatalog.concat(automatic, catalog.titles, state.library.movies || [], state.library.cartoons || []);
-    const series = new Set(all.filter(item => item.kind === 'collection').map(item => item.category + ':' + catalog.norm(item.title)));
-    return mergeResults(all.filter(item => item.kind !== 'external' &&
-      (item.kind === 'collection' || !series.has(item.category + ':' + catalog.norm(item.title)))));
+    return mergeResults(all.filter(item => item.kind !== 'external'));
   }
   function catalogShelves() {
     return shelf('Free movies', categoryItems('movies').slice(0, 18), 'movies') +
@@ -250,30 +253,56 @@
     wireImages(browse);
   }
 
+  function sourceRank(item) {
+    if (item.kind === 'collection') return 4;
+    if (item.direct || item.kind === 'archive' || item.kind === 'blender') return 3;
+    return item.vidsrc ? 2 : 1;
+  }
   function mergeResults(items) {
-    const results = [];
+    const groups = [];
     const titles = new Map();
-    const ids = new Set();
-    items.forEach(item => {
+    const imdb = new Map();
+    const sources = items.flatMap(item => item.alternates ? [{...item, alternates: undefined}, ...item.alternates] : [item]);
+    sources.forEach(item => {
       const live = item.kind === 'live' || item.kind === 'external' && item.id.startsWith('live-');
-      if (ids.has(item.id)) return;
-      ids.add(item.id);
+      const id = item.vidsrc && item.vidsrc.id || item.addon && item.addon.key;
+      const externalId = /^tt\d+$/.test(id) ? id : '';
       const suffix = item.title.match(/\s*\(\s*((?:18|19|20)\d{2})\s*\)\s*$/);
       const title = suffix ? item.title.slice(0, suffix.index) : item.title;
       const year = item.year || (suffix ? suffix[1] : '');
       const key = [catalog.norm(title), item.category, live ? item.country : ''].join('|');
       const matches = titles.get(key) || [];
-      const existing = matches.find(match => !match.year || !year || match.year === year);
-      if (!existing) {
-        matches.push({year, index: results.length});
-        titles.set(key, matches);
-        results.push(item);
-      } else {
-        if (item.direct && !results[existing.index].direct && !live) results[existing.index] = item;
-        existing.year = existing.year || year;
+      let group = imdb.get(externalId) || matches.find(match => (!match.year || !year || match.year === year) &&
+        (!match.externalId || !externalId || match.externalId === externalId));
+      if (!group) {
+        group = {year, externalId, votes: 0, sources: new Map()};
+        groups.push(group);
       }
+      if (!matches.includes(group)) {
+        matches.push(group);
+        titles.set(key, matches);
+      }
+      group.year = group.year || year;
+      group.votes = Math.max(group.votes, item.votes || 0);
+      if (externalId) {
+        group.externalId = externalId;
+        imdb.set(externalId, group);
+      }
+      const source = item.addon ? item.addon.url : item.provider || item.id;
+      const current = group.sources.get(source);
+      const moreMetadata = item.vidsrc && (!current || !current.country && item.country || !current.genre && item.genre);
+      if (!current || sourceRank(item) > sourceRank(current) || moreMetadata) group.sources.set(source, item);
     });
-    return results;
+    return groups.map(group => {
+      const [first, ...alternates] = Array.from(group.sources.values()).sort((a, b) => sourceRank(b) - sourceRank(a));
+      if (!alternates.length || first.kind === 'live' || first.kind === 'external') {
+        return group.votes > (first.votes || 0) ? {...first, votes: group.votes} : first;
+      }
+      const classified = alternates.find(item => item.country && (item.category === 'anime' ||
+        item.category === 'cartoons' && (first.category === 'movies' || first.category === 'shows')));
+      return Object.assign({}, first, classified && {category: classified.category, country: classified.country},
+        {alternates: alternates.slice(0, 4), votes: group.votes});
+    });
   }
   function renderResults() {
     const panel = document.getElementById('results');
@@ -301,9 +330,10 @@
     if (!query) return mergeResults(items);
     const topic = catalog.searchTopic(query);
     const matched = items.map(item => ({item, score: topic ? Number(catalog.matchesTopic(item, topic)) : catalog.match(item, query)}))
-      .filter(({item, score}) => score && item.kind !== 'external')
-      .sort((a, b) => b.score - a.score || Number(Boolean(b.item.direct)) - Number(Boolean(a.item.direct)));
-    return mergeResults(matched.map(({item}) => item));
+      .filter(({item, score}) => score && item.kind !== 'external');
+    return mergeResults(matched.map(({item}) => item)).sort((a, b) =>
+      (!topic ? catalog.match(b, query) - catalog.match(a, query) : 0) ||
+      (b.votes || 0) - (a.votes || 0) || sourceRank(b) - sourceRank(a));
   }
   function scheduleSearch(value, now) {
     state.query = value.slice(0, 120);
@@ -344,7 +374,8 @@
     const topic = catalog.searchTopic(query);
     const requests = topic ? [] : [catalog.searchArchive(query, signal), catalog.searchCommons(query, signal), sources.nasaCatalog(query, signal)];
     requests.push(builtInAddons.then(metadata => cancelled ? [] : addons.find(enabledAddons(), query, signal, metadata, publish)));
-    requests.push(builtInAddons.then(() => cancelled ? [] : addons.findMovieBox(enabledAddons(), query, signal, publish)));
+    requests.push(builtInAddons.then(() => cancelled ? [] : addons.findMovieBox(enabledAddons(), query, signal, publish, androidClient)));
+    if (androidClient) requests.push(addons.findIndexed(query, signal, builtInAddons, publish));
     const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), 22000); });
     const settled = requests.map(request => Promise.race([request.catch(() => null), timeout]).then(items => {
       publish(items);
@@ -424,13 +455,15 @@
       }
     }
     builtInAddons.then(metadata => {
-      if (generation !== state.addonGeneration || !enabledAddons().length) return;
+      if (generation !== state.addonGeneration) return;
       if (state.tab === 'saved' && !state.modal) render();
       const enabled = enabledAddons();
-      return addons.limited(signal => Promise.all([
-        addons.find(enabled, '', signal, metadata, publish),
-        addons.findMovieBox(enabled, '', signal, publish)
-      ]), 24000);
+      return addons.limited(signal => {
+        const requests = [addons.find(enabled, '', signal, metadata, publish),
+          addons.findMovieBox(enabled, '', signal, publish, androidClient)];
+        if (androidClient) requests.push(addons.findIndexed('', signal, builtInAddons, publish));
+        return Promise.all(requests);
+      }, 24000);
     }).catch(() => {});
   }
 
@@ -555,6 +588,13 @@
   }
   function showDetail(item) {
     const saved = data.saved.some(existing => existing.id === item.id);
+    const alternates = (item.alternates || []).filter(source => !source.addon || installedAddon(source));
+    const otherSources = alternates.map(source => {
+      indexed.set(source.id, source);
+      const episodes = source.kind === 'collection' || source.addon && source.episodeInfo ||
+        source.vidsrc && source.vidsrc.type === 'tv';
+      return action(esc(source.provider) + (episodes ? ' episodes' : ''), episodes ? 'episodes' : 'play', '', source);
+    }).join('');
     overlay.innerHTML = '<section class="dialog detail" role="dialog" aria-modal="true" aria-labelledby="dialog-title">' +
       art(item, true) + '<div class="detail-copy"><div class="dialog-head">' +
       '<div><p class="kicker">' + esc(catalog.sectionNames[item.category]) + '</p><h2 id="dialog-title">' + esc(item.title) + '</h2></div>' + closeButton() + '</div>' +
@@ -563,7 +603,7 @@
       (item.credit ? ' · ' + (https(item.license) ? link(esc(item.credit), item.license, 'license') : esc(item.credit)) : '') + '</p>' +
       '<div class="actions">' + playButton(item) + action(saved ? 'Remove from My List' : 'Add to My List', 'save', '', item) +
       (item.addon && item.episodeInfo && installedAddon(item) ? action('More episodes', 'episodes', '', item) : '') +
-      '</div></div></section>';
+      '</div>' + (otherSources ? '<div class="actions" aria-label="Other sources">' + otherSources + '</div>' : '') + '</div></section>';
     wireImages(overlay);
     focus(overlay.querySelector('.actions .primary'), false);
   }
@@ -579,15 +619,16 @@
 
   function showEpisodes(item) {
     const builtIn = item.kind === 'collection' && Array.isArray(item.episodes);
+    const indexedSource = androidClient && item.vidsrc;
     const provider = installedAddon(item);
-    if (!provider && !builtIn) return;
+    if (!provider && !builtIn && !indexedSource) return;
     overlay.innerHTML = '<section class="dialog help" role="dialog" aria-modal="true" aria-labelledby="dialog-title">' +
       '<div class="dialog-head"><h2 id="dialog-title">' + esc(item.title) + ' episodes</h2>' + closeButton() + '</div>' +
       '<p class="status" role="status">Loading episodes…</p><div class="episode-list"></div></section>';
     const status = overlay.querySelector('.status');
     const list = overlay.querySelector('.episode-list');
     focus(overlay.querySelector('[data-action="close"]'), false);
-    const available = builtIn ? Promise.resolve(item.episodes) : addons.episodes(provider, item);
+    const available = builtIn ? Promise.resolve(item.episodes) : indexedSource ? addons.indexedEpisodes(item) : addons.episodes(provider, item);
     available.then(episodes => {
       if (!list.isConnected) return;
       status.textContent = episodes.length ? (builtIn ? '' : 'Select an episode to check its free streams.') :
@@ -602,11 +643,11 @@
         list.dataset.checking = 'true';
         status.textContent = builtIn ? 'Loading episode…' : 'Checking free streams…';
         const playback = builtIn ? Promise.resolve(collectionVideo(item, Number(button.dataset.episode))) :
-          addons.watchEpisode(provider, item, episode);
+          indexedSource ? vidsrc.watchEpisode(item, episode) : addons.watchEpisode(provider, item, episode);
         playback.then(video => {
           if (!list.isConnected) return;
           indexed.set(video.id, video);
-          openModal('player', video);
+          playItem(video);
         }).catch(error => {
           if (list.isConnected) status.textContent = error.message;
         }).then(() => { delete list.dataset.checking; });
@@ -616,6 +657,12 @@
 
   function collectionVideo(collection, index) {
     return Object.assign({}, collection.episodes[index].item, {collectionId: collection.id, episodeIndex: index});
+  }
+
+  function playItem(item) {
+    if (!item.vidsrc) { openModal('player', item); return; }
+    const path = androidClient && vidsrc.playerPath(item);
+    if (path) location.assign(path);
   }
 
   function showCountries() {
@@ -1111,8 +1158,8 @@
       case 'manage-addons': closeModal(true); go('addons'); break;
       case 'home': go('home'); break;
       case 'detail': if (item) openModal('detail', item); break;
-      case 'play': if (item) openModal('player', item); break;
-      case 'episodes': if (item && (item.kind === 'collection' || installedAddon(item))) openModal('episodes', item); break;
+      case 'play': if (item) playItem(item); break;
+      case 'episodes': if (item && (item.kind === 'collection' || androidClient && item.vidsrc || installedAddon(item))) openModal('episodes', item); break;
       case 'next-episode': {
         const playing = state.player && state.player.item;
         const collection = playing && indexed.get(playing.collectionId);

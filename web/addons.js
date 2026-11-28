@@ -2,7 +2,9 @@
   'use strict';
 
   const catalog = window.ZukiBoxCatalog;
+  const vidsrc = window.ZukiBoxVidSrc;
   const cinema = 'https://v3-cinemeta.strem.io';
+  const imdbTypes = ['movie', 'series'];
   const movieBoxHome = 'https://h5-api.aoneroom.com/wefeed-h5api-bff/home?host=moviebox.ph';
   const addonTypes = ['movie', 'series', 'anime', 'tv', 'channel'];
   const builtinManifests = [
@@ -143,11 +145,13 @@
       .filter(name => typeof name === 'string' && name.length <= 150).slice(0, 12);
     const genres = (Array.isArray(item.genres) ? item.genres : String(item.genre || '').split(','))
       .slice(0, 12).map(value => describe(value, 40)).filter(Boolean);
+    const ratings = item.app_extras && item.app_extras.ratings;
+    const votes = Number(ratings && ratings.imdb && ratings.imdb.votes);
     return {
       key: item.id, type, title, searchTitles, year: year ? year[0] : '',
       category: categoryFor(type, item, addon), country: describe(item.country, 100), image: item.poster || item.background,
       description: describe(item.description, 520), genres, genre: genres.slice(0, 3).join(' · '),
-      videos: values(item.videos).slice(0, 600)
+      votes: Number.isFinite(votes) && votes > 0 ? votes : 0, videos: values(item.videos).slice(0, 600)
     };
   }
   function directStreams(data) {
@@ -210,7 +214,7 @@
       id: 'addon-' + addon.id + '-' + source.key + suffix, kind: 'file', title: source.title, year: source.year,
       searchTitles: source.searchTitles,
       category: source.category, country: source.country, description: source.description, genre: source.genre, image: source.image,
-      genres: source.genres, dramaSeries: source.dramaSeries,
+      genres: source.genres, dramaSeries: source.dramaSeries, votes: source.votes,
       provider: addon.name, format, direct: streams[0].url, streams, addon: {url: addon.url, type: source.type, key: source.key},
       episodeInfo: episodeInfo || null
     };
@@ -255,8 +259,10 @@
       const isLanguage = /-by-language$/.test(entry.id);
       const genre = entry.extra.find(extra => extra.name === 'genre');
       const country = entry.extra.find(extra => extra.name === 'country');
-      const option = isLanguage && topic.origin ? values(genre && genre.options).find(name => name === topic.origin.language) :
-        !isLanguage && !topic.origin && topic.genre ? values(genre && genre.options).find(name => catalog.genreMatches(name, topic.genre)) : '';
+      const origin = topic.origin || (topic.category === 'anime' ? catalog.searchTopic('Japanese').origin : null);
+      const wantedGenre = topic.category === 'cartoons' ? 'Animation' : topic.genre;
+      const option = isLanguage && origin ? values(genre && genre.options).find(name => name === origin.language) :
+        !isLanguage && !origin && wantedGenre ? values(genre && genre.options).find(name => catalog.genreMatches(name, wantedGenre)) : '';
       const countryOption = topic.origin && values(country && country.options)
         .find(name => topic.origin.names.includes(catalog.norm(name)));
       const byCountry = topic.origin && entry.id.startsWith('country_') &&
@@ -264,16 +270,19 @@
       const key = option ? 'genre' : countryOption ? 'country' : '';
       if (entry.extra.some(extra => extra.required && extra.name !== key)) return;
       const request = {entry, extra: key ? key + '=' + encodeURIComponent(option || countryOption) : '',
-        origin: (option && isLanguage || countryOption || byCountry) ? topic.origin : null};
+        origin: (option && isLanguage || countryOption || byCountry) ? origin : null};
       if (request.extra || byCountry) relevant.push(request);
       else if (!isLanguage && !entry.id.startsWith('country_')) fallback.push(request);
     });
-    if (relevant.length === 1 && addon.metadataOnly && relevant[0].entry.extra.some(extra => extra.name === 'skip')) {
-      const request = relevant[0];
-      return [request, Object.assign({}, request, {extra: request.extra + '&skip=20'})];
-    }
-    return relevant.length ? relevant : fallback;
+    const selected = relevant.length ? relevant : fallback;
+    if (!relevant.length || !addon.metadataOnly) return selected;
+    const pageable = selected.filter(({entry}) => entry.extra.some(extra => extra.name === 'skip'));
+    return selected.concat([20, 40].flatMap(skip => pageable.map(request => Object.assign({}, request, {
+      extra: request.extra + (request.extra ? '&' : '') + 'skip=' + skip
+    }))));
   }
+
+  const discoveryTerm = query => query.replace(/\s+\(?(?:18|19|20)\d{2}\)?\s*$/, '').trim() || query;
 
   function catalogEntries(addon, query, signal, topic) {
     if ((!query || topic) && addon.id === 'org.stremio.animepahe') return Promise.resolve([]);
@@ -283,9 +292,9 @@
     const fallback = browseable.filter(entry => !preferred.includes(entry));
     const specs = query ? preferred.concat(addon.metadataOnly && preferred.length ? [] : fallback) : browseable;
     const requests = topic ? topicCatalogs(addon, topic) : specs.map(entry => ({
-      entry, extra: query && preferred.includes(entry) ? 'search=' + encodeURIComponent(query) : ''
+      entry, extra: query && preferred.includes(entry) ? 'search=' + encodeURIComponent(discoveryTerm(query)) : ''
     }));
-    return Promise.all(requests.slice(0, 4).map(({entry, extra, origin}) =>
+    return Promise.all(requests.slice(0, addon.metadataOnly ? 6 : 4).map(({entry, extra, origin}) =>
       getJson(endpoint(addon, 'catalog', entry.type, entry.id, extra), signal)
         .then(data => values(data && data.metas).map(item => {
           if (item && origin && !item.country) item = Object.assign({}, item, {country: origin.code});
@@ -302,13 +311,52 @@
     });
   }
 
-  function searchMetadata(addons, query, signal) {
-    const kinds = ['movie', 'series'].filter(type => addons.some(addon => supports(addon, 'stream', type, 'tt0000000')));
+  function searchMetadata(kinds, query, signal) {
     return Promise.all(kinds.map(type =>
-      getJson(cinema + '/catalog/' + type + '/top/search=' + encodeURIComponent(query) + '.json', signal)
-        .then(data => values(data && data.metas).slice(0, 10).map(item => asTitle(item, type)).filter(item => item && catalog.match(item, query)))
+      getJson(cinema + '/catalog/' + type + '/top/search=' + encodeURIComponent(discoveryTerm(query)) + '.json', signal)
+        .then(data => values(data && data.metas).map(item => asTitle(item, type))
+          .filter(item => item && item.year && catalog.match(item, query)).slice(0, 24))
         .catch(() => [])
-    )).then(pages => pages.reduce((all, page) => all.concat(page), []));
+    )).then(pages => pages.flat());
+  }
+
+  function referenceTitle(type, id, signal) {
+    return getJson(cinema + '/meta/' + type + '/' + id + '.json', signal)
+      .then(data => asTitle(data && data.meta, type)).catch(() => null);
+  }
+
+  function findIndexed(query, signal, metadata, onPage) {
+    const topic = catalog.searchTopic(query);
+    const publish = items => {
+      if (items.length && !(signal && signal.aborted)) onPage(items);
+      return items;
+    };
+    const sections = query ? [topic] : [null, catalog.searchTopic('anime'), catalog.searchTopic('cartoons'), catalog.searchTopic('K-drama')];
+    const feeds = sections.map(section => metadata.then(listings => Promise.all(listings.map(addon =>
+      catalogEntries(addon, query, signal, section).then(entries => vidsrc.match(entries, signal)).then(publish)))));
+    if (query && !topic) {
+      feeds.push(searchMetadata(imdbTypes, query, signal).then(entries => vidsrc.match(entries, signal)).then(publish).then(items => {
+        const sorted = items.sort((a, b) => catalog.match(b, query) - catalog.match(a, query));
+        return Promise.all(sorted.map((item, index) => {
+          if (index >= 12 || signal && signal.aborted) return item;
+          const type = item.vidsrc.type === 'tv' ? 'series' : 'movie';
+          return limited(nextSignal => referenceTitle(type, item.vidsrc.id, nextSignal), 8000).catch(() => null).then(reference => {
+            const enriched = reference && Object.assign({}, item, {
+              category: reference.category, country: reference.country, description: reference.description,
+              genre: reference.genre, genres: reference.genres
+            });
+            if (enriched) publish([enriched]);
+            return enriched || item;
+          });
+        }));
+      }));
+    }
+    return Promise.all(feeds).then(pages => pages.flat(2));
+  }
+
+  function indexedEpisodes(item) {
+    return vidsrc.episodes(item, limited(signal => referenceTitle('series', item.vidsrc.id, signal), 6000)
+      .then(entry => entry ? entry.videos.map(episode).filter(Boolean) : []).catch(() => []));
   }
   function movieBoxListings() {
     if (movieBoxCatalog && movieBoxExpires > Date.now()) return movieBoxCatalog;
@@ -347,15 +395,15 @@
     return movieBoxCatalog;
   }
 
-  function findMovieBox(addons, query, signal, publish) {
+  function findMovieBox(addons, query, signal, publish, indexedPlayback) {
     const providers = addons.filter(addon =>
       supports(addon, 'stream', 'movie', 'tt0000000') || supports(addon, 'stream', 'series', 'tt0000000'));
-    if (!providers.length) return Promise.resolve([]);
+    if (!providers.length && !indexedPlayback) return Promise.resolve([]);
     return movieBoxListings().then(entries => {
       if (signal && signal.aborted) return [];
       const topic = catalog.searchTopic(query);
       const picks = topic ? entries.filter(item => catalog.matchesTopic(item, topic))
-        .sort((a, b) => Number(b.dramaSeries) - Number(a.dramaSeries)).slice(0, 12) :
+        .sort((a, b) => Number(b.dramaSeries) - Number(a.dramaSeries)).slice(0, 16) :
         query ? entries.map(item => ({item, score: catalog.match(item, query)}))
         .filter(({score}) => score >= 69).sort((a, b) => b.score - a.score).slice(0, 3).map(({item}) => item) :
         ['movies', 'shows', 'anime', 'cartoons'].map(category => entries.find(item => item.category === category)).filter(Boolean);
@@ -366,24 +414,26 @@
             catalog.norm(meta.title) === catalog.norm(item.title));
           if (!match) return [];
           const entry = Object.assign({}, match, item, {image: match.image || item.image, genre: item.genre.join(' · ')});
-          return Promise.all(providers.filter(addon => supports(addon, 'stream', entry.type, entry.key))
-            .map(addon => resolveEntry(addon, entry, signal).catch(() => null))).then(items => {
-              const ready = items.filter(Boolean);
-              if (publish && ready.length && !(signal && signal.aborted)) publish(ready);
-              return ready;
-            });
+          const checks = providers.filter(addon => supports(addon, 'stream', entry.type, entry.key))
+            .map(addon => resolveEntry(addon, entry, signal).catch(() => null).then(ready => ready ? [ready] : []));
+          if (indexedPlayback) checks.push(vidsrc.match([entry], signal));
+          return Promise.all(checks.map(check => check.then(ready => {
+            if (publish && ready.length && !(signal && signal.aborted)) publish(ready);
+            return ready;
+          }))).then(pages => pages.flat());
         }).catch(() => [])
       )).then(pages => pages.reduce((all, page) => all.concat(page), []));
     });
   }
-  function resolved(addon, candidates, signal, limit, onPage) {
-    const seen = new Set();
-    const picks = candidates.filter(item => {
-      const key = item.type + '/' + item.key;
-      if (seen.has(key) || !supports(addon, 'stream', item.type, item.key)) return false;
+  function resolved(addon, candidates, signal, limit, onPage, seen) {
+    const picks = [];
+    for (const entry of candidates) {
+      const key = entry.type + '/' + entry.key;
+      if (seen.has(key) || !supports(addon, 'stream', entry.type, entry.key)) continue;
       seen.add(key);
-      return true;
-    }).slice(0, limit);
+      picks.push(entry);
+      if (picks.length === limit) break;
+    }
     const groups = [];
     for (let index = 0; index < picks.length; index += 4) groups.push(picks.slice(index, index + 4));
     return groups.reduce((ongoing, group) => ongoing.then(items => {
@@ -397,17 +447,23 @@
 
   function find(addons, query, signal, metadata, onPage) {
     const topic = catalog.searchTopic(query);
-    const reference = query && !topic ? searchMetadata(addons, query, signal) : Promise.resolve([]);
+    const kinds = imdbTypes.filter(type => addons.some(addon => supports(addon, 'stream', type, 'tt0000000')));
+    const reference = query && !topic ? searchMetadata(kinds, query, signal) : Promise.resolve([]);
     const listings = Promise.all(values(metadata).map(addon => catalogEntries(addon, query, signal, topic)))
       .then(pages => pages.reduce((all, page) => all.concat(page), []));
-    return Promise.all(addons.map(addon => Promise.all([catalogEntries(addon, query, signal, topic),
-      supports(addon, 'stream', 'movie', 'tt0000000') || supports(addon, 'stream', 'series', 'tt0000000') ? listings : [],
-      reference]).then(([entries, external, fallback]) => {
-        const candidates = entries.concat(external, fallback);
-        if (!topic && query) candidates.sort((a, b) => catalog.match(b, query) - catalog.match(a, query));
-        return resolved(addon, candidates, signal, topic ? 16 : query ? 9 : 8, onPage);
-      })
-    )).then(pages => pages.reduce((all, page) => all.concat(page), []));
+    return Promise.all(addons.map(addon => {
+      const seen = new Set();
+      const candidates = [catalogEntries(addon, query, signal, topic)];
+      if (imdbTypes.some(type => supports(addon, 'stream', type, 'tt0000000'))) {
+        candidates.push(listings);
+        if (query && !topic) candidates.push(reference);
+      }
+      return Promise.all(candidates.map(page => page.then(entries => {
+        const sorted = !topic && query ? entries.slice().sort((a, b) =>
+          catalog.match(b, query) - catalog.match(a, query) || b.votes - a.votes) : entries;
+        return resolved(addon, sorted, signal, topic ? 16 : query ? 12 : 8, onPage, seen);
+      })));
+    })).then(pages => pages.flat(2));
   }
   function episodes(addon, item) {
     return limited(signal => loadEpisodes(addon, item.addon, signal), 8500);
@@ -422,5 +478,6 @@
     const id = item.episodeInfo ? item.episodeInfo.id : item.addon.key;
     return limited(signal => stream(addon, item.addon.type, id, signal, true), 12000);
   }
-  window.ZukiBoxAddons = {install, loadBuiltIns, find, findMovieBox, episodes, watchEpisode, refreshStreams, limited};
+  window.ZukiBoxAddons = {install, loadBuiltIns, find, findMovieBox, findIndexed, indexedEpisodes,
+    episodes, watchEpisode, refreshStreams, limited};
 })();

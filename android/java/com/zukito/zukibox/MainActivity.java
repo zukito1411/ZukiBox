@@ -12,6 +12,7 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.webkit.DownloadListener;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -19,20 +20,28 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.Toast;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 public final class MainActivity extends Activity {
     private static final String ASSET_HOST = "appassets.androidplatform.net";
     private static final String HOME = "https://" + ASSET_HOST + "/index.html";
+    private static final String VID_SRC_ORIGIN = "https://vidsrc.sh";
+    private static final Pattern PLAYER_ROUTE =
+            Pattern.compile("/player/(movie/tt[0-9]{7,12}|tv/tt[0-9]{7,12}/[1-9][0-9]{0,4}/[1-9][0-9]{0,4})");
 
     private FrameLayout root;
     private WebView web;
+    private WebView providerWeb;
+    private LinearLayout providerPanel;
     private OfficialCatalogFeeds officialFeeds;
     private View fullscreenView;
     private WebChromeClient.CustomViewCallback fullscreenCallback;
@@ -69,7 +78,17 @@ public final class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
-                if (!request.isForMainFrame() || isApp(uri)) return false;
+                if (!request.isForMainFrame()) return false;
+                if (isApp(uri)) {
+                    String path = uri.getEncodedPath();
+                    if (path == null || !path.startsWith("/player/")) return false;
+                    String page = view.getUrl();
+                    if (ready && page != null && isApp(Uri.parse(page)) && PLAYER_ROUTE.matcher(path).matches()
+                            && uri.getQuery() == null && uri.getFragment() == null) {
+                        showProviderPlayer(path);
+                    }
+                    return true;
+                }
                 if ("https".equals(uri.getScheme())) openProvider(uri);
                 return true;
             }
@@ -83,27 +102,7 @@ public final class MainActivity extends Activity {
             }
         });
 
-        web.setWebChromeClient(new WebChromeClient() {
-            @Override
-            public void onShowCustomView(View view, CustomViewCallback callback) {
-                if (fullscreenView != null) {
-                    callback.onCustomViewHidden();
-                    return;
-                }
-                fullscreenView = view;
-                fullscreenCallback = callback;
-                web.setVisibility(View.INVISIBLE);
-                root.addView(view, matchParent());
-                view.setFocusableInTouchMode(true);
-                view.requestFocus();
-                hideSystemBars();
-            }
-
-            @Override
-            public void onHideCustomView() {
-                closeFullscreenView();
-            }
-        });
+        web.setWebChromeClient(playerChrome());
         String country = Locale.getDefault().getCountry();
         web.loadUrl(HOME + (country.matches("[A-Z]{2}") ? "?deviceCountry=" + country : ""));
         hideSystemBars();
@@ -159,6 +158,106 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private WebChromeClient playerChrome() {
+        return new WebChromeClient() {
+            @Override
+            public void onShowCustomView(View view, CustomViewCallback callback) {
+                if (fullscreenView != null) {
+                    callback.onCustomViewHidden();
+                    return;
+                }
+                fullscreenView = view;
+                fullscreenCallback = callback;
+                (providerPanel == null ? web : providerPanel).setVisibility(View.INVISIBLE);
+                root.addView(view, matchParent());
+                view.setFocusableInTouchMode(true);
+                view.requestFocus();
+                hideSystemBars();
+            }
+
+            @Override
+            public void onHideCustomView() {
+                closeFullscreenView();
+            }
+        };
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private void showProviderPlayer(String path) {
+        if (providerWeb != null || fullscreenView != null) return;
+        String embedUrl = VID_SRC_ORIGIN + "/embed" + path.substring("/player".length()) + "?autoplay=1";
+        providerWeb = new WebView(this);
+        providerWeb.setBackgroundColor(Color.BLACK);
+        WebSettings settings = providerWeb.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        settings.setMediaPlaybackRequiresUserGesture(false);
+        settings.setSupportMultipleWindows(true);
+        settings.setJavaScriptCanOpenWindowsAutomatically(false);
+        providerWeb.setWebChromeClient(playerChrome());
+        providerWeb.setDownloadListener(new DownloadListener() {
+            @Override
+            public void onDownloadStart(String url, String agent, String disposition, String type, long bytes) {}
+        });
+        providerWeb.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                return request.isForMainFrame() || !"https".equals(uri.getScheme()) || isApp(uri);
+            }
+
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                return isApp(request.getUrl()) ? missingAsset() : null;
+            }
+        });
+
+        providerPanel = new LinearLayout(this);
+        providerPanel.setOrientation(LinearLayout.VERTICAL);
+        providerPanel.setBackgroundColor(Color.BLACK);
+        Button back = new Button(this);
+        back.setText("Back to ZukiBox");
+        back.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                closeProviderPlayer();
+            }
+        });
+        providerPanel.addView(back, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        providerPanel.addView(providerWeb, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        web.setVisibility(View.INVISIBLE);
+        root.addView(providerPanel, matchParent());
+        providerWeb.setFocusableInTouchMode(true);
+        providerWeb.requestFocus();
+        String html = "<!doctype html><meta charset=\"utf-8\">"
+                + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+                + "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; "
+                + "frame-src " + VID_SRC_ORIGIN + "; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\">"
+                + "<style>html,body{height:100%;margin:0;background:#000}"
+                + "iframe{display:block;width:100%;height:100%;border:0}</style>"
+                + "<iframe title=\"VidSrc player\" allow=\"autoplay; fullscreen\" allowfullscreen src=\""
+                + embedUrl + "\"></iframe>";
+        providerWeb.loadDataWithBaseURL("https://player.zukibox.invalid/", html, "text/html", "UTF-8", null);
+    }
+
+    private void closeProviderPlayer() {
+        if (providerWeb == null) return;
+        closeFullscreenView();
+        root.removeView(providerPanel);
+        providerPanel.removeView(providerWeb);
+        providerWeb.stopLoading();
+        providerWeb.destroy();
+        providerWeb = null;
+        providerPanel = null;
+        web.setVisibility(View.VISIBLE);
+        web.requestFocus();
+    }
+
     private static FrameLayout.LayoutParams matchParent() {
         return new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
     }
@@ -171,7 +270,7 @@ public final class MainActivity extends Activity {
             return true;
         }
         String key = remoteKey(keyCode);
-        if (!ready || key == null || event.isAltPressed() || event.isCtrlPressed()) {
+        if (!ready || providerWeb != null || key == null || event.isAltPressed() || event.isCtrlPressed()) {
             return super.dispatchKeyEvent(event);
         }
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
@@ -204,6 +303,10 @@ public final class MainActivity extends Activity {
             closeFullscreenView();
             return;
         }
+        if (providerWeb != null) {
+            closeProviderPlayer();
+            return;
+        }
         if (!ready) {
             super.onBackPressed();
             return;
@@ -227,8 +330,13 @@ public final class MainActivity extends Activity {
         fullscreenView = null;
         WebChromeClient.CustomViewCallback callback = fullscreenCallback;
         fullscreenCallback = null;
-        web.setVisibility(View.VISIBLE);
-        web.requestFocus();
+        if (providerPanel == null) {
+            web.setVisibility(View.VISIBLE);
+            web.requestFocus();
+        } else {
+            providerPanel.setVisibility(View.VISIBLE);
+            providerWeb.requestFocus();
+        }
         if (callback != null) callback.onCustomViewHidden();
         hideSystemBars();
     }
@@ -237,6 +345,7 @@ public final class MainActivity extends Activity {
     protected void onPause() {
         evaluate("window.ZukiBoxRemote && window.ZukiBoxRemote.pause()");
         web.onPause();
+        if (providerWeb != null) providerWeb.onPause();
         super.onPause();
     }
 
@@ -244,6 +353,7 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (web != null) web.onResume();
+        if (providerWeb != null) providerWeb.onResume();
         hideSystemBars();
     }
 
@@ -272,6 +382,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         ready = false;
+        closeProviderPlayer();
         closeFullscreenView();
         root.removeView(web);
         web.destroy();
