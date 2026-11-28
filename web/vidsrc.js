@@ -70,7 +70,8 @@
       id: 'vidsrc-' + title.key, kind: 'vidsrc', title: title.title, year: title.year,
       searchTitles: title.searchTitles, category: title.category, country: title.country,
       description: title.description, genre: title.genre, genres: title.genres, image: title.image,
-      dramaSeries: title.dramaSeries, votes: title.votes, provider: 'VidSrc', format: series ? 'Series' : 'Movie',
+      dramaSeries: title.dramaSeries, votes: title.votes, service: title.service,
+      provider: 'VidSrc', format: series ? 'Series' : 'Movie',
       vidsrc: {id: title.key, type: series ? 'tv' : 'movie'}
     };
   }

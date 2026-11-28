@@ -8,9 +8,11 @@ The built-in catalog combines public Nuvio/Stremio-compatible manifests and open
 
 ZukiBox also reads MovieBox's public discovery feed. It matches those listings by title, format, and release year before checking available stream providers. On Android, the catalog also matches Cinemeta and Nuvio listings against VidSrc's movie and series indexes. Playable sources for the same title appear together on its detail page.
 
-Use **K-drama**, **horror movies**, or **romance anime** to search by country, genre, or media category. Search matches titles and alternate names and excludes trailers and promotional material.
+Use **K-drama**, **horror movies**, or **romance anime** to search by country, genre, or media category. **Netflix shows** and **Netflix movies** use Nuvio's Netflix listings and look for available streams. Search matches titles and alternate names and excludes trailers and promotional material.
 
 Playback availability depends on the provider and region. Direct streams use the in-app MP4 and HLS player. On Android, VidSrc opens in its own player view inside ZukiBox. Choose an episode and then select Play in the player. Press Back to return to the catalog. Account prompts, premium links, and streams requiring custom request headers are filtered out of direct sources.
+
+The in-app player starts with English captions enabled when available. It uses captions provided by streams, add-ons, and OpenSubtitles. Focus the timeline and press Left or Right to seek by ten seconds, or drag the timeline on touch screens. **Quality** offers the resolutions published by the stream. Auto uses the HLS player's adaptive quality selection when available. Intro and outro buttons appear when AniSkip or SkipDB supplies matching timings. Full-screen controls reappear when you use the remote or touch the screen.
 
 **Series** groups videos by show when the source identifies the series. Open an episode list to watch or use **Next episode** in the player. Run `python3 scripts/refresh-official-catalog.py` to refresh the public feed metadata bundled with the browser and Android builds.
 
@@ -22,9 +24,9 @@ ZukiBox checks add-on catalogs and stream responses before showing a title. Stre
 
 ## TV by country
 
-Open **TV** and choose **Live channels** or **TV shows**. The country defaults to the device’s time zone or region. The country menu also offers **All countries** and remembers your selection.
+Open **TV** and choose **Live channels**, **Cable Channels**, or **TV shows**. The country defaults to the device’s time zone or region. The country menu also offers **All countries** and remembers your selection.
 
-Live channels use public broadcaster feeds. The country filter organizes channels and shows by source country. Providers still control playback access in your region.
+Live channels use public HLS feeds. Cable Channels lists regional feeds such as Nickelodeon, Nicktoons, Disney Channel, and Cartoon Network. Other countries' cable feeds appear under **International cable channels**. Providers control which streams play in your region.
 
 ## Android releases
 

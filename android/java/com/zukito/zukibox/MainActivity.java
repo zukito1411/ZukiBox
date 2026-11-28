@@ -185,7 +185,7 @@ public final class MainActivity extends Activity {
     @SuppressLint("SetJavaScriptEnabled")
     private void showProviderPlayer(String path) {
         if (providerWeb != null || fullscreenView != null) return;
-        String embedUrl = VID_SRC_ORIGIN + "/embed" + path.substring("/player".length()) + "?autoplay=1";
+        String embedUrl = VID_SRC_ORIGIN + "/embed" + path.substring("/player".length()) + "?autoplay=1&amp;ds_lang=en%2Ceng";
         providerWeb = new WebView(this);
         providerWeb.setBackgroundColor(Color.BLACK);
         WebSettings settings = providerWeb.getSettings();

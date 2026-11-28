@@ -164,6 +164,10 @@
   function searchTopic(term) {
     let text = norm(term);
     if (!text) return null;
+    if (/^netflix(?: (?:shows|series|tv shows|movies|films))?$/.test(text)) {
+      const category = /(?:movies|films)$/.test(text) ? 'movies' : text === 'netflix' ? '' : 'shows';
+      return {service: 'netflix', category, label: 'Netflix ' + (category === 'movies' ? 'movies' : category === 'shows' ? 'series' : 'titles')};
+    }
     const compactDrama = text.match(/^([kcj])\s*dramas?(?=$| )/);
     if (compactDrama) text = {k: 'korean', c: 'chinese', j: 'japanese'}[compactDrama[1]] + ' drama' + text.slice(compactDrama[0].length);
     const origin = origins.find(item => item.names.some(name => text === name || text.startsWith(name + ' ')));
@@ -197,7 +201,8 @@
 
   function matchesTopic(item, topic) {
     if (!item.title || !isFeatureTitle(item.title) || item.kind === 'live' || item.kind === 'external') return false;
-    if (topic.category && item.category !== topic.category) return false;
+    if (topic.service && topic.service !== item.service) return false;
+    if (topic.category && !topic.service && item.category !== topic.category) return false;
     if (topic.origin) {
       const countries = String(item.country || '').split(/[,/|·]/).map(norm);
       if (!countries.some(country => country === norm(topic.origin.code) || topic.origin.names.includes(country))) return false;

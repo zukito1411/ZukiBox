@@ -3,6 +3,7 @@
 
   const catalog = window.ZukiBoxCatalog;
   const addons = window.ZukiBoxAddons;
+  const playback = window.ZukiBoxPlayback;
   const vidsrc = window.ZukiBoxVidSrc;
   const tv = window.ZukiBoxTV;
   const sources = window.ZukiBoxSources;
@@ -41,10 +42,11 @@
         saved: Array.isArray(stored.saved) ? stored.saved.filter(item => item && item.id && item.title) : [],
         progress: stored.progress && typeof stored.progress === 'object' ? stored.progress : {},
         addons: Array.isArray(stored.addons) ? stored.addons.filter(addon => addon && addon.url && Array.isArray(addon.resources)).slice(0, 8) : [],
-        country: /^(?:[A-Z]{2}|device|world)$/.test(stored.country || '') ? stored.country : 'device'
+        country: /^(?:[A-Z]{2}|device|world)$/.test(stored.country || '') ? stored.country : 'device',
+        englishCaptions: stored.englishCaptions !== false
       };
     } catch (_) {
-      return {saved: [], progress: {}, addons: [], country: 'device'};
+      return {saved: [], progress: {}, addons: [], country: 'device', englishCaptions: true};
     }
   }
   function persist() {
@@ -121,7 +123,7 @@
     return state.builtInSources.concat(data.addons.filter(addon => !state.builtInSources.some(source => source.url === addon.url)));
   }
   function categoryItems(tab) {
-    return combinedCatalog().filter(item => item.category === tab);
+    return combinedCatalog().filter(item => item.category === tab && item.kind !== 'live');
   }
   function combinedCatalog() {
     const automatic = Object.values(state.automatic).reduce((all, items) => all.concat(items), []);
@@ -168,20 +170,31 @@
   function channelsFor(country) {
     const channels = country === 'world' ? Object.values(state.tvChannels).reduce((all, items) => all.concat(items), tv.known(country)) :
       state.tvChannels[country] || tv.known(country);
-    return mergeResults(channels.filter(item => item.kind === 'live'));
+    const addOnChannels = state.addonCatalog.filter(item => item.kind === 'live' && tv.showMatches(item, country));
+    return mergeResults(channels.concat(addOnChannels).filter(item => item.kind === 'live'));
   }
   function tvCatalog() {
     const country = selectedCountry();
-    const live = state.tvMode === 'live';
-    const sources = live ? channelsFor(country) : categoryItems('shows').filter(item => tv.showMatches(item, country));
+    const mode = state.tvMode;
+    const live = mode === 'live';
+    const cable = mode === 'cable';
+    const channels = channelsFor(country);
+    const localCable = cable ? channels.filter(item => item.cable) : [];
+    const international = cable && country !== 'world' ? channelsFor('world').filter(item =>
+      item.cable && item.country !== country) : [];
+    const sources = live ? channels.filter(item => !item.cable) : cable ? localCable :
+      categoryItems('shows').filter(item => tv.showMatches(item, country));
     return '<div class="filters" aria-label="TV views">' +
       '<button data-action="tv-mode" data-mode="live" aria-pressed="' + live + '">Live channels</button>' +
-      '<button data-action="tv-mode" data-mode="shows" aria-pressed="' + !live + '">TV shows</button></div>' +
-      '<section class="section tv-list"><h2>' + (live ? 'Live channels' : 'Free TV shows') + '</h2>' +
+      '<button data-action="tv-mode" data-mode="cable" aria-pressed="' + cable + '">Cable Channels</button>' +
+      '<button data-action="tv-mode" data-mode="shows" aria-pressed="' + (mode === 'shows') + '">TV shows</button></div>' +
+      '<section class="section tv-list"><h2>' + (live ? 'Live channels' : cable ? 'Cable Channels' : 'Free TV shows') + '</h2>' +
       (sources.length ? '<div class="grid">' + sources.map(card).join('') + '</div>' :
-        '<p class="empty">' + (live ? 'No public live channels found for this country.' : 'No free shows listed for this country.') + '</p>') +
-      (live && state.tvLoading.has(country) ? '<p class="status" role="status">Checking public live channels…</p>' : '') +
-      '</section>';
+        (international.length ? '' :
+          '<p class="empty">' + (live || cable ? 'No public channels found for this selection.' : 'No free shows listed for this country.') + '</p>')) +
+      ((live || cable) && state.tvLoading.has(country) ? '<p class="status" role="status">Checking public live channels…</p>' : '') +
+      '</section>' + (international.length ? '<section class="section tv-list"><h2>International cable channels</h2>' +
+        '<div class="grid">' + international.map(card).join('') + '</div></section>' : '');
   }
   function renderTV() {
     const country = tv.nameFor(selectedCountry());
@@ -192,7 +205,7 @@
   }
   function loadChannels() {
     const country = selectedCountry();
-    if (state.tvMode !== 'live' || state.tvChannels[country] || state.tvLoading.has(country)) return;
+    if (state.tvMode === 'shows' || state.tvChannels[country] || state.tvLoading.has(country)) return;
     state.tvLoading.add(country);
     refreshCatalog();
     addons.limited(signal => tv.load(country, signal), 8000).then(result => {
@@ -275,7 +288,7 @@
       let group = imdb.get(externalId) || matches.find(match => (!match.year || !year || match.year === year) &&
         (!match.externalId || !externalId || match.externalId === externalId));
       if (!group) {
-        group = {year, externalId, votes: 0, sources: new Map()};
+        group = {year, externalId, votes: 0, service: '', sources: new Map()};
         groups.push(group);
       }
       if (!matches.includes(group)) {
@@ -284,24 +297,26 @@
       }
       group.year = group.year || year;
       group.votes = Math.max(group.votes, item.votes || 0);
+      group.service = group.service || item.service;
       if (externalId) {
         group.externalId = externalId;
         imdb.set(externalId, group);
       }
-      const source = item.addon ? item.addon.url : item.provider || item.id;
+      const source = item.addon ? item.addon.url : live ? item.direct || item.id : item.provider || item.id;
       const current = group.sources.get(source);
       const moreMetadata = item.vidsrc && (!current || !current.country && item.country || !current.genre && item.genre);
       if (!current || sourceRank(item) > sourceRank(current) || moreMetadata) group.sources.set(source, item);
     });
     return groups.map(group => {
       const [first, ...alternates] = Array.from(group.sources.values()).sort((a, b) => sourceRank(b) - sourceRank(a));
-      if (!alternates.length || first.kind === 'live' || first.kind === 'external') {
-        return group.votes > (first.votes || 0) ? {...first, votes: group.votes} : first;
+      if (!alternates.length || first.kind === 'external') {
+        return group.votes > (first.votes || 0) || group.service && first.service !== group.service ?
+          {...first, votes: group.votes, service: group.service} : first;
       }
       const classified = alternates.find(item => item.country && (item.category === 'anime' ||
         item.category === 'cartoons' && (first.category === 'movies' || first.category === 'shows')));
       return Object.assign({}, first, classified && {category: classified.category, country: classified.country},
-        {alternates: alternates.slice(0, 4), votes: group.votes});
+        {alternates, votes: group.votes, service: group.service, imdbId: group.externalId || first.imdbId});
     });
   }
   function renderResults() {
@@ -589,8 +604,9 @@
   function showDetail(item) {
     const saved = data.saved.some(existing => existing.id === item.id);
     const alternates = (item.alternates || []).filter(source => !source.addon || installedAddon(source));
+    const imdbId = playback.externalImdb(item);
     const otherSources = alternates.map(source => {
-      indexed.set(source.id, source);
+      indexed.set(source.id, imdbId ? {...source, imdbId} : source);
       const episodes = source.kind === 'collection' || source.addon && source.episodeInfo ||
         source.vidsrc && source.vidsrc.type === 'tv';
       return action(esc(source.provider) + (episodes ? ' episodes' : ''), episodes ? 'episodes' : 'play', '', source);
@@ -678,17 +694,27 @@
   function showPlayer(item) {
     cleanupPlayer();
     const collection = item.collectionId && indexed.get(item.collectionId);
-    const nextEpisode = collection && collection.episodes[item.episodeIndex + 1];
+    const nextEpisode = collection && collection.episodes[item.episodeIndex + 1] || item.episodeInfo && installedAddon(item);
     overlay.innerHTML = '<section class="dialog player-shell" role="dialog" aria-modal="true" aria-labelledby="dialog-title">' +
-      '<div class="dialog-head"><div><p class="kicker">' + esc(item.provider) + '</p><h2 id="dialog-title">' + esc(item.title) + '</h2></div>' +
+      '<div class="dialog-head"><div><p class="kicker" id="playing-source">' + esc(item.provider) + '</p><h2 id="dialog-title">' + esc(item.title) + '</h2></div>' +
       closeButton() + '</div><div id="player-frame" class="player-frame"></div>' +
+      (item.kind === 'live' ? '' : '<div class="player-timeline"><time id="playing-time">0:00</time>' +
+        '<input id="player-seek" type="range" min="0" max="1" value="0" step="1" aria-label="Video position" disabled>' +
+        '<time id="playing-duration">0:00</time></div>') +
       '<div class="actions player-tools">' + action('Play', 'toggle-play', ' primary') +
       (item.kind === 'live' ? '' : action('−10 sec', 'rewind') + action('+10 sec', 'forward')) +
       action('Full screen', 'fullscreen') + (nextEpisode ? action('Next episode', 'next-episode', '', item) : '') +
-      '</div><p id="player-message" class="player-message" role="status">Loading video…</p></section>';
+      '<button class="action" data-action="captions" aria-pressed="false" hidden>English CC</button>' +
+      '<button class="action" data-action="quality" aria-expanded="false" aria-controls="quality-choices" hidden>Quality · Auto</button>' +
+      '<button class="action" data-action="skip-intro" hidden>Skip intro</button>' +
+      '<button class="action" data-action="skip-outro" hidden>Skip outro</button>' +
+      '</div><div class="actions quality-choices" id="quality-choices" hidden></div>' +
+      '<p id="player-message" class="player-message" role="status">Loading video…</p></section>';
     const frame = document.getElementById('player-frame');
     const player = {
       item, frame, control: null, timer: null, waiting: null, triedYoutube: false, video: null, sourceIndex: 0,
+      streams: comparableStreams(item), failedStreams: new Set(), markers: [], qualityKey: 'auto',
+      captionUrl: '', seek: document.getElementById('player-seek'), scrubbing: false,
       controller: typeof AbortController === 'function' ? new AbortController() : null
     };
     state.player = player;
@@ -719,18 +745,37 @@
       }
       addons.refreshStreams(provider, item).catch(() => []).then(streams => {
         if (state.player !== player) return;
-        if (!streams.length && item.streams) streams = item.streams;
-        if (!streams.length) {
+        player.streams = comparableStreams(item, streams);
+        if (!player.streams.length) {
           playerMessage('This add-on has no compatible stream for this title right now.');
           return;
         }
-        player.item = Object.assign({}, item, {streams});
-        openVideo(player, streams[0].url);
+        openVideo(player, player.streams[0].url);
       }).catch(error => {
         if (state.player === player) playerMessage(error.message || 'This add-on could not be reached.');
       });
-    } else if (item.direct) openVideo(player, item.direct);
+    } else if (player.streams.length) openVideo(player, player.streams[0].url);
     else openYoutube(player);
+  }
+  function comparableStreams(item, fresh) {
+    const alternate = (item.alternates || []).filter(source => {
+      if (item.kind === 'live') return source.kind === 'live';
+      const first = item.episodeInfo;
+      const second = source.episodeInfo;
+      if (!first && !second) return source.kind !== 'collection';
+      return first && second && first.season === second.season && first.number === second.number &&
+        playback.externalImdb(item) && playback.externalImdb(item) === playback.externalImdb(source);
+    });
+    const seen = new Set();
+    return [item, ...alternate].flatMap((source, index) => {
+      const found = index === 0 && fresh && fresh.length ? fresh : source.streams;
+      const streams = found && found.length ? found : source.direct ? [{url: source.direct, label: source.format}] : [];
+      return streams.filter(stream => stream && https(stream.url)).map(stream => ({...stream, provider: source.provider}));
+    }).filter(stream => {
+      if (seen.has(stream.url)) return false;
+      seen.add(stream.url);
+      return true;
+    }).sort((a, b) => playback.height(b) - playback.height(a));
   }
   function playerMessage(message) {
     const field = document.getElementById('player-message');
@@ -739,10 +784,74 @@
   function updatePlayButton(isPlaying) {
     const button = overlay.querySelector('[data-action="toggle-play"]');
     if (button) button.textContent = isPlaying ? 'Pause' : 'Play';
+    if (state.player) {
+      state.player.playing = isPlaying;
+      revealControls();
+    }
   }
   function startProgress(player) {
     clearInterval(player.timer);
+    clearInterval(player.timelineTimer);
     player.timer = setInterval(() => remember(player), 3000);
+    player.timelineTimer = setInterval(() => syncTimeline(player), 500);
+  }
+  function syncTimeline(player) {
+    if (state.player !== player || !player.control || !player.seek) return;
+    const duration = player.control.duration();
+    const current = player.control.time();
+    if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(current)) return;
+    player.seek.disabled = false;
+    player.seek.max = String(Math.ceil(duration));
+    if (!player.scrubbing) player.seek.value = String(Math.floor(current));
+    const selected = Number(player.seek.value);
+    player.seek.setAttribute('aria-valuetext', playback.time(selected) + ' of ' + playback.time(duration));
+    document.getElementById('playing-time').textContent = playback.time(selected);
+    document.getElementById('playing-duration').textContent = playback.time(duration);
+    ['intro', 'outro'].forEach(kind => {
+      overlay.querySelector('[data-action="skip-' + kind + '"]').hidden = !activeMarker(player, kind);
+    });
+  }
+  function activeMarker(player, kind) {
+    const time = player.control && player.control.time();
+    return player.markers.find(marker => marker.kind === kind && time >= Math.max(0, marker.start - 1) && time < marker.end - .5);
+  }
+  function seekBy(seconds) {
+    const player = state.player;
+    if (!player || !player.control) return;
+    player.control.seek(player.control.time() + seconds);
+    syncTimeline(player);
+  }
+
+  function advanceEpisode(player, button) {
+    if (!player) return;
+    const item = player.item;
+    const open = next => {
+      if (state.player !== player) return;
+      indexed.set(next.id, next);
+      history.replaceState({zukiboxTab: state.tab, modal: 'player', itemId: next.id}, '', location.href);
+      openModal('player', next, true);
+    };
+    const collection = item.collectionId && indexed.get(item.collectionId);
+    const nextIndex = item.episodeIndex + 1;
+    if (collection && collection.episodes[nextIndex]) { open(collectionVideo(collection, nextIndex)); return; }
+    const provider = installedAddon(item);
+    const current = item.episodeInfo;
+    if (!provider || !current) return;
+    button.disabled = true;
+    playerMessage('Checking the next episode…');
+    addons.episodes(provider, item).then(list => {
+      const index = list.findIndex(episode => episode.id === current.id);
+      const next = index >= 0 ? list[index + 1] : list.find(episode =>
+        episode.season > current.season || episode.season === current.season && episode.number > current.number);
+      if (!next) throw new Error('The next episode is unavailable.');
+      return addons.watchEpisode(provider, item, next);
+    }).then(open).catch(error => {
+      if (state.player === player) {
+        button.disabled = false;
+        playerMessage(error.message || 'The next episode is unavailable.');
+        focus(button, false);
+      }
+    });
   }
   function remember(player) {
     if (!player || !player.control || player.item.kind === 'live') return;
@@ -761,6 +870,122 @@
   }
   function resumePoint(item) { return resumable(item) ? data.progress[item.id].time : 0; }
 
+  function qualityChoices(player) {
+    const choices = [{key: 'auto', label: 'Auto'}];
+    const seen = new Set();
+    const add = (height, key) => {
+      if (!height || seen.has(height)) return;
+      seen.add(height);
+      choices.push({key, label: height + 'p', height});
+    };
+    if (player.hls && player.hls.levels) {
+      player.hls.levels.forEach((level, index) => add(level.height, 'level-' + index));
+    }
+    player.streams.forEach((stream, index) => add(playback.height(stream), 'stream-' + index));
+    return choices.sort((a, b) => (b.height || Infinity) - (a.height || Infinity));
+  }
+
+  function renderQuality(player) {
+    if (state.player !== player) return;
+    const choices = qualityChoices(player);
+    const button = overlay.querySelector('[data-action="quality"]');
+    const panel = document.getElementById('quality-choices');
+    button.hidden = choices.length < 2;
+    if (button.hidden) panel.hidden = true;
+    const selected = choices.find(choice => choice.key === player.qualityKey) || choices[0];
+    button.textContent = 'Quality · ' + selected.label;
+    button.setAttribute('aria-expanded', String(!panel.hidden));
+    panel.innerHTML = choices.map(choice => '<button class="action" data-action="set-quality" data-quality="' + choice.key +
+      '" aria-pressed="' + (choice.key === selected.key) + '">' + esc(choice.label) + '</button>').join('');
+  }
+
+  function chooseQuality(player, key) {
+    if (!player || !qualityChoices(player).some(choice => choice.key === key)) return;
+    const panel = document.getElementById('quality-choices');
+    panel.hidden = true;
+    player.qualityKey = key;
+    if (player.hls && (key === 'auto' || key.startsWith('level-'))) {
+      player.hls.currentLevel = key === 'auto' ? -1 : Number(key.slice(6));
+    } else {
+      const index = key === 'auto' ? player.streams.findIndex(stream => !player.failedStreams.has(stream.url)) : Number(key.slice(7));
+      if (index >= 0 && index !== player.sourceIndex) {
+        player.resumeAt = player.control ? player.control.time() : resumePoint(player.item);
+        player.sourceIndex = index;
+        openVideo(player, player.streams[index].url);
+      }
+    }
+    renderQuality(player);
+    focus(overlay.querySelector('[data-action="quality"]'), false);
+  }
+
+  function renderCaptions(player) {
+    const video = player.video;
+    if (state.player !== player || !video) return;
+    const captionTracks = Array.from(video.textTracks).filter(track => track.kind === 'subtitles' || track.kind === 'captions');
+    const isEnglish = track => playback.english(track.lang || track.language || track.name || track.label);
+    const track = captionTracks.find(isEnglish);
+    const playlistTrack = player.hls ? player.hls.subtitleTracks.findIndex(isEnglish) : -1;
+    const available = Boolean(track || playlistTrack >= 0);
+    const enabled = available && data.englishCaptions;
+    if (player.hls) {
+      player.hls.subtitleDisplay = enabled && playlistTrack >= 0;
+      const selection = enabled ? playlistTrack : -1;
+      if (player.hls.subtitleTrack !== selection) player.hls.subtitleTrack = selection;
+    }
+    if (playlistTrack < 0 || !enabled) {
+      captionTracks.forEach(value => { value.mode = enabled && value === track ? 'showing' : 'disabled'; });
+    } else if (player.captionNode) player.captionNode.track.mode = 'disabled';
+    const button = overlay.querySelector('[data-action="captions"]');
+    button.hidden = !available && !player.captionChecked;
+    button.disabled = !available;
+    button.textContent = available ? 'English CC · ' + (enabled ? 'On' : 'Off') : 'English CC unavailable';
+    button.setAttribute('aria-pressed', String(enabled));
+  }
+
+  function loadCaptions(player, video, stream) {
+    video.textTracks.addEventListener('addtrack', () => renderCaptions(player));
+    if (player.item.kind === 'live') return;
+    player.captionChecked = false;
+    const provider = installedAddon(player.item);
+    addons.limited(signal => playback.caption(player.item, stream, provider, signal), 10000).catch(() => '').then(text => {
+      if (state.player !== player || player.video !== video) return;
+      player.captionChecked = true;
+      if (text) {
+        const node = document.createElement('track');
+        node.kind = 'subtitles';
+        node.srclang = 'en';
+        node.label = 'English';
+        player.captionUrl = URL.createObjectURL(new Blob([text], {type: 'text/vtt'}));
+        node.src = player.captionUrl;
+        player.captionNode = node;
+        video.appendChild(node);
+      }
+      renderCaptions(player);
+    });
+  }
+
+  function releaseVideo(player) {
+    const video = player.video;
+    player.video = null;
+    player.control = null;
+    clearTimeout(player.waiting);
+    clearTimeout(player.stall);
+    player.stall = null;
+    if (player.hls) {
+      const hls = player.hls;
+      player.hls = null;
+      hls.destroy();
+    }
+    if (player.captionUrl) URL.revokeObjectURL(player.captionUrl);
+    player.captionUrl = '';
+    player.captionNode = null;
+    if (!video) return;
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+    video.remove();
+  }
+
   function loadHls() {
     if (window.Hls) return Promise.resolve(window.Hls);
     if (!hlsApi) {
@@ -772,8 +997,8 @@
           reject(new Error('The live player is unavailable.'));
         };
         const timer = setTimeout(fail, 8500);
-        script.src = 'https://cdn.jsdelivr.net/npm/hls.js@1.7.4/dist/hls.light.min.js';
-        script.integrity = 'sha384-vpNtFjJmrPAaL9LfqByx3MxTVjqrtQ6Ue6UVNnFeghNrhE0uvpydDr3tkTVcBgDz';
+        script.src = 'https://cdn.jsdelivr.net/npm/hls.js@1.7.4/dist/hls.min.js';
+        script.integrity = 'sha384-p9vgU/7IYJWd3I4STrtqxqR/2cAQlhIX7D/HrTnIMEjjcUox165b7se7sxmm3zDg';
         script.crossOrigin = 'anonymous';
         script.onerror = fail;
         script.onload = () => {
@@ -791,14 +1016,17 @@
   }
 
   function openVideo(player, url) {
-    clearTimeout(player.waiting);
     const src = https(url);
     if (!src) { playerMessage('This source has no playable video.'); return; }
+    releaseVideo(player);
+    player.markers = [];
+    player.captionChecked = false;
+    const activeStream = player.streams[player.sourceIndex];
+    document.getElementById('playing-source').textContent = activeStream && activeStream.provider || player.item.provider;
     const video = document.createElement('video');
     video.setAttribute('playsinline', '');
     video.setAttribute('tabindex', '-1');
     video.preload = 'metadata';
-    const activeStream = player.item.streams && player.item.streams[player.sourceIndex];
     const hlsStream = activeStream && activeStream.hls || /\.m3u8(?:[?#]|$)/i.test(src);
     player.video = video;
     player.frame.appendChild(video);
@@ -810,41 +1038,70 @@
       seek: seconds => { if (Number.isFinite(seconds) && Number.isFinite(video.duration)) video.currentTime = Math.max(0, Math.min(video.duration, seconds)); }
     };
     video.addEventListener('loadedmetadata', () => {
-      if (state.player !== player) return;
-      clearTimeout(player.waiting);
-      if (player.item.kind !== 'live') player.control.seek(resumePoint(player.item));
+      if (state.player !== player || player.video !== video) return;
+      if (player.item.kind !== 'live') player.control.seek(player.resumeAt ?? resumePoint(player.item));
+      player.resumeAt = null;
+      syncTimeline(player);
+      const signal = player.controller && player.controller.signal || undefined;
+      playback.skipTimes(player.item, video.duration, signal).then(markers => {
+        if (state.player === player && player.video === video) {
+          player.markers = markers;
+          syncTimeline(player);
+        }
+      }).catch(() => {});
       updatePlayButton(false);
       playerMessage('');
       video.play().catch(() => {
-        if (state.player === player && video.paused) playerMessage('Press Play to start the video.');
+        if (state.player === player && player.video === video && video.paused) {
+          clearTimeout(player.waiting);
+          playerMessage('Press Play to start the video.');
+        }
       });
     });
-    video.addEventListener('playing', () => { updatePlayButton(true); playerMessage(''); });
-    video.addEventListener('pause', () => { updatePlayButton(false); remember(player); });
-    video.addEventListener('ended', () => { updatePlayButton(false); remember(player); });
-    const failed = () => {
+    video.addEventListener('playing', () => {
       if (state.player !== player || player.video !== video) return;
       clearTimeout(player.waiting);
-      player.video = null;
-      player.control = null;
-      video.remove();
-      if (player.hls) {
-        player.hls.destroy();
-        player.hls = null;
-      }
-      const sources = player.item.streams;
-      if (sources && player.sourceIndex + 1 < sources.length) {
-        player.sourceIndex++;
+      clearTimeout(player.stall);
+      player.stall = null;
+      updatePlayButton(true);
+      playerMessage('');
+    });
+    const stopped = () => {
+      if (state.player !== player || player.video !== video) return;
+      clearTimeout(player.stall);
+      player.stall = null;
+      updatePlayButton(false);
+      syncTimeline(player);
+      remember(player);
+    };
+    video.addEventListener('pause', stopped);
+    video.addEventListener('ended', stopped);
+    const failed = () => {
+      if (state.player !== player || player.video !== video) return;
+      if (video.currentTime > 0) player.resumeAt = video.currentTime;
+      remember(player);
+      releaseVideo(player);
+      player.failedStreams.add(src);
+      const next = player.streams.findIndex(stream => !player.failedStreams.has(stream.url));
+      if (next >= 0) {
+        player.sourceIndex = next;
+        player.qualityKey = 'auto';
         playerMessage('Trying the next stream…');
-        openVideo(player, sources[player.sourceIndex].url);
+        openVideo(player, player.streams[next].url);
       } else if (player.item.videoId && !player.triedYoutube) openYoutube(player);
       else {
         updatePlayButton(false);
         playerMessage('This stream could not play on this device.');
       }
     };
+    video.addEventListener('waiting', () => {
+      if (video.paused || player.video !== video || player.stall) return;
+      player.stall = setTimeout(failed, 14000);
+    });
     video.addEventListener('error', failed);
     player.waiting = setTimeout(failed, hlsStream ? 20000 : 11000);
+    loadCaptions(player, video, activeStream);
+    renderQuality(player);
     if (hlsStream) {
       let nativeAttempted = false;
       const tryNative = () => {
@@ -864,6 +1121,8 @@
         const hls = new Hls();
         player.hls = hls;
         hls.on(Hls.Events.ERROR, (_, event) => { if (event.fatal && player.hls === hls) tryNative(); });
+        hls.on(Hls.Events.MANIFEST_PARSED, () => renderQuality(player));
+        hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, () => renderCaptions(player));
         hls.attachMedia(video);
         hls.loadSource(src);
       }).catch(tryNative);
@@ -902,10 +1161,14 @@
   function openYoutube(player) {
     if (!/^[\w-]{11}$/.test(player.item.videoId || '')) { playerMessage('No video was found on this provider.'); return; }
     player.triedYoutube = true;
+    ['[data-action="captions"]', '[data-action="quality"]', '#quality-choices'].forEach(selector => {
+      overlay.querySelector(selector).hidden = true;
+    });
     playerMessage('Loading YouTube…');
     const element = document.createElement('iframe');
     const params = new URLSearchParams({
       enablejsapi: '1', autoplay: '1', playsinline: '1', rel: '0',
+      cc_lang_pref: 'en', cc_load_policy: data.englishCaptions ? '1' : '0',
       origin: location.origin, start: String(Math.floor(resumePoint(player.item)))
     });
     element.src = 'https://www.youtube.com/embed/' + player.item.videoId + '?' + params;
@@ -968,18 +1231,14 @@
   function cleanupPlayer() {
     const player = state.player;
     if (!player) return;
+    remember(player);
     state.player = null;
     if (overlay.classList.contains('expanded')) collapsePlayer();
     clearInterval(player.timer);
-    clearTimeout(player.waiting);
-    remember(player);
+    clearInterval(player.timelineTimer);
+    clearTimeout(player.controlsTimer);
     if (player.controller) player.controller.abort();
-    if (player.hls) player.hls.destroy();
-    if (player.video) {
-      player.video.pause();
-      player.video.removeAttribute('src');
-      player.video.load();
-    }
+    releaseVideo(player);
     if (player.youtube) player.youtube.destroy();
   }
 
@@ -1075,6 +1334,19 @@
     overlay.classList.toggle('expanded', expanded);
     const button = overlay.querySelector('[data-action="fullscreen"]');
     if (button) button.textContent = expanded ? 'Exit full screen' : 'Full screen';
+    revealControls();
+  }
+  function revealControls() {
+    overlay.classList.remove('controls-hidden');
+    const player = state.player;
+    if (!player) return;
+    clearTimeout(player.controlsTimer);
+    if (!overlay.classList.contains('expanded') || !player.playing) return;
+    player.controlsTimer = setTimeout(() => {
+      if (state.player === player && player.playing && !player.scrubbing && document.getElementById('quality-choices').hidden) {
+        overlay.classList.add('controls-hidden');
+      }
+    }, 4500);
   }
   function collapsePlayer() {
     setExpanded(false);
@@ -1115,16 +1387,23 @@
   window.ZukiBoxRemote = {
     back: goBack,
     key(key, repeat) {
+      const hidden = overlay.classList.contains('controls-hidden');
+      if (state.player) revealControls();
+      if (hidden && key === 'Enter') return;
       const active = document.activeElement;
       const input = active && active.tagName === 'INPUT';
+      const range = input && active.type === 'range';
       if (arrows[key]) {
-        if (input && (key === 'ArrowLeft' || key === 'ArrowRight')) {
+        if (range && (key === 'ArrowLeft' || key === 'ArrowRight')) {
+          seekBy(key === 'ArrowLeft' ? -10 : 10);
+        } else if (input && !range && (key === 'ArrowLeft' || key === 'ArrowRight')) {
           const offset = key === 'ArrowLeft' ? -1 : 1;
           const position = Math.max(0, Math.min(active.value.length, active.selectionStart + offset));
           active.setSelectionRange(position, position);
         } else move(arrows[key]);
       } else if (key === 'Enter' && !repeat) {
-        if (input && active.id === 'addon-input') addSource();
+        if (range && state.player && state.player.control) state.player.control.toggle();
+        else if (input && active.id === 'addon-input') addSource();
         else if (input) scheduleSearch(active.value, true);
         else if (active && (active.tagName === 'BUTTON' || active.tagName === 'A')) active.click();
         else focus(browse.querySelector('.hero .primary') || navbar.querySelector('[aria-current]'));
@@ -1160,17 +1439,7 @@
       case 'detail': if (item) openModal('detail', item); break;
       case 'play': if (item) playItem(item); break;
       case 'episodes': if (item && (item.kind === 'collection' || androidClient && item.vidsrc || installedAddon(item))) openModal('episodes', item); break;
-      case 'next-episode': {
-        const playing = state.player && state.player.item;
-        const collection = playing && indexed.get(playing.collectionId);
-        const position = playing && playing.episodeIndex + 1;
-        if (!collection || !collection.episodes[position]) break;
-        const next = collectionVideo(collection, position);
-        indexed.set(next.id, next);
-        history.replaceState({zukiboxTab: state.tab, modal: 'player', itemId: next.id}, '', location.href);
-        openModal('player', next, true);
-        break;
-      }
+      case 'next-episode': advanceEpisode(state.player, button); break;
       case 'save': if (item) toggleSave(item); break;
       case 'close': closeModal(false); break;
       case 'help': openModal('help'); break;
@@ -1205,11 +1474,34 @@
         break;
       case 'rewind':
       case 'forward':
-        if (state.player && state.player.control) {
-          const control = state.player.control;
-          control.seek(control.time() + (button.dataset.action === 'forward' ? 10 : -10));
+        seekBy(button.dataset.action === 'forward' ? 10 : -10);
+        break;
+      case 'captions':
+        if (state.player && state.player.video) {
+          data.englishCaptions = !data.englishCaptions;
+          persist();
+          renderCaptions(state.player);
         }
         break;
+      case 'quality': {
+        const panel = document.getElementById('quality-choices');
+        panel.hidden = !panel.hidden;
+        button.setAttribute('aria-expanded', String(!panel.hidden));
+        if (!panel.hidden) focus(panel.querySelector('[aria-pressed="true"]') || panel.querySelector('button'), false);
+        break;
+      }
+      case 'set-quality': chooseQuality(state.player, button.dataset.quality); break;
+      case 'skip-intro':
+      case 'skip-outro': {
+        const player = state.player;
+        const marker = player && activeMarker(player, button.dataset.action.slice(5));
+        if (marker) {
+          player.control.seek(marker.end);
+          syncTimeline(player);
+          focus(overlay.querySelector('[data-action="toggle-play"]'), false);
+        }
+        break;
+      }
       case 'fullscreen': toggleFullscreen(); break;
     }
   });
@@ -1227,21 +1519,58 @@
     event.preventDefault();
     scheduleSearch(document.getElementById('search-input').value, true);
   });
+  overlay.addEventListener('pointerdown', event => {
+    const player = state.player;
+    if (player && event.target === player.seek) player.scrubbing = true;
+    if (player) revealControls();
+  });
+  overlay.addEventListener('input', event => {
+    const player = state.player;
+    if (!player || !player.control || event.target !== player.seek) return;
+    if (player.scrubbing) syncTimeline(player);
+    else player.control.seek(Number(player.seek.value));
+  });
+  function finishScrub() {
+    const player = state.player;
+    if (!player || !player.control || !player.scrubbing) return;
+    player.scrubbing = false;
+    player.control.seek(Number(player.seek.value));
+    syncTimeline(player);
+  }
+  document.addEventListener('pointerup', finishScrub);
+  document.addEventListener('pointercancel', finishScrub);
+  overlay.addEventListener('pointermove', () => { if (state.player) revealControls(); });
   document.addEventListener('keydown', event => {
     const key = event.key;
     const code = event.keyCode;
+    const hidden = overlay.classList.contains('controls-hidden');
+    if (state.player) revealControls();
+    if (hidden && (key === 'Enter' || key === 'Accept' || key === 'Select' || code === 13 || code === 23)) {
+      event.preventDefault();
+      return;
+    }
     const active = document.activeElement;
     const input = active && active.tagName === 'INPUT';
+    const range = input && active.type === 'range';
     if (arrows[key] || arrows[code]) {
-      if (input && (code === 37 || code === 39 || key === 'ArrowLeft' || key === 'ArrowRight')) return;
+      const direction = arrows[key] || arrows[code];
+      if (input && (direction === 'left' || direction === 'right')) {
+        if (!range) return;
+        event.preventDefault();
+        seekBy(direction === 'left' ? -10 : 10);
+        return;
+      }
       event.preventDefault();
-      move(arrows[key] || arrows[code]);
+      move(direction);
     } else if (key === 'Escape' || key === 'Backspace' && !input || key === 'BrowserBack' || key === 'GoBack' || code === 461 || code === 10009) {
       if (goBack()) event.preventDefault();
     } else if (key === 'MediaPlayPause' || code === 179) {
       if (state.player && state.player.control) { event.preventDefault(); state.player.control.toggle(); }
     } else if (key === 'Enter' || key === 'Accept' || key === 'Select' || code === 13 || code === 23) {
-      if (!input && active && (active.tagName === 'BUTTON' || active.tagName === 'A')) {
+      if (range && state.player && state.player.control) {
+        event.preventDefault();
+        if (!event.repeat) state.player.control.toggle();
+      } else if (!input && active && (active.tagName === 'BUTTON' || active.tagName === 'A')) {
         event.preventDefault();
         if (!event.repeat) active.click();
       }

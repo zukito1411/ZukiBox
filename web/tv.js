@@ -17,17 +17,32 @@
     'abcnews-streams.akamaized.net': /^ABC News Live\b/i,
     'abc-news-dmd-streams-1.akamaized.net': /^ABC News\s*\(Australia\)/i,
     'citynewsregional.akamaized.net': /^CityNews\b/i,
-    'amdlive-ch01.ctnd.com.edgesuite.net': /^Arirang TV\b/i
+    'amdlive-ch01.ctnd.com.edgesuite.net': /^Arirang TV\b/i,
+    'r.eu.cdn-redge.media': /^(?:Nickelodeon|Nicktoons)\b/i,
+    's6.hopslan.com': /^Disney Channel\b/i,
+    'vodzong.mjunoon.tv': /^Cartoon Network\b/i
   };
-  const premium = /\b(nick(?:elodeon|toons|jr\.?|online)|disney|netflix|national geographic|nat geo|sky (?:sports|cinema)|hbo|cinemax|star movies|showtime)\b/i;
+  const cableName = /\b(nick(?:elodeon|toons|jr\.?|online)|disney channel|disney junior|cartoon network|national geographic|nat geo|sky (?:sports|cinema)|hbo|cinemax|star movies|showtime|premier sports)\b/i;
   const pinned = [
     {name: 'France 24 English', country: 'FR', direct: 'https://live.france24.com/hls/live/2037218/F24_EN_HI_HLS/master_5000.m3u8', url: 'https://www.france24.com/en/live'},
     {name: 'DW English', country: 'DE', direct: 'https://dwamdstream103.akamaized.net/hls/live/2015526/dwstream103/index.m3u8', url: 'https://www.dw.com/en/live-tv/channel-english'},
     {name: 'NASA+ Live', country: 'US', url: 'https://plus.nasa.gov/live/', description: 'NASA mission coverage, launches, and space programming.'},
     {name: 'NHK WORLD-JAPAN', country: 'JP', url: 'https://www3.nhk.or.jp/nhkworld/en/live/', description: 'News, documentaries, and culture from NHK’s international public service.'},
+    {name: 'Abante TV', country: 'PH', direct: 'https://amg19223-amg19223c12-amgplt0352.playout.now3.amagi.tv/playlist/amg19223-amg19223c12-amgplt0352/playlist.m3u8'},
+    {name: 'Living Asia Channel', country: 'PH', direct: 'https://cdn.vegasplus.us/vegas/lac/playlist.m3u8'},
+    {name: 'Mindanow Network TV', country: 'PH', direct: 'https://cdn.vegasplus.us/vegas/mmn01/playlist.m3u8'},
     {name: 'ABS-CBN News Live', country: 'PH', url: 'https://www.youtube.com/@abscbnnews/live'},
     {name: 'GMA Integrated News Live', country: 'PH', url: 'https://www.youtube.com/@gmanews/live'}
   ];
+  const cable = [
+    {name: 'Nickelodeon', country: 'FR', direct: 'https://r.eu.cdn-redge.media/livehls/oeu/mt/live/nickelodeon/live.livx/playlist.m3u8'},
+    {name: 'Nickelodeon Junior', country: 'FR', direct: 'https://r.eu.cdn-redge.media/livehls/oeu/mt/live/nickelodeon_junior/live.livx/playlist.m3u8'},
+    {name: 'Nicktoons', country: 'FR', direct: 'https://r.eu.cdn-redge.media/livehls/oeu/mt/live/nicktoons/live.livx/playlist.m3u8'},
+    {name: 'Disney Channel', country: 'DE', direct: 'https://s6.hopslan.com/disneyX/index.m3u8'},
+    {name: 'Cartoon Network', country: 'PK', direct: 'https://vodzong.mjunoon.tv:8087/streamtest/cartoon-network-87/live/87H/chunks.m3u8'},
+    {name: 'Premier Sports', country: 'PH', direct: 'https://amg19223-amg19223c3-amgplt0351.playout.now3.amagi.tv/playlist/amg19223-amg19223c3-amgplt0351/playlist.m3u8'},
+    {name: 'Premier Sports 2', country: 'PH', direct: 'https://amg19223-amg19223c4-amgplt0351.playout.now3.amagi.tv/playlist/amg19223-amg19223c4-amgplt0351/playlist.m3u8'}
+  ].map(entry => ({...entry, cable: true}));
   const initialRegions = [
     {code: 'AU', name: 'Australia'}, {code: 'CA', name: 'Canada'}, {code: 'FR', name: 'France'},
     {code: 'DE', name: 'Germany'}, {code: 'IN', name: 'India'}, {code: 'JP', name: 'Japan'},
@@ -61,17 +76,17 @@
     return {
       id: 'live-' + entry.country + '-' + entry.name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
       title: entry.name, category: 'shows', country: entry.country, kind: entry.direct ? 'live' : 'external',
-      direct: entry.direct, image: entry.image, url: entry.url, description: entry.description,
+      direct: entry.direct, image: entry.image, url: entry.url, description: entry.description, cable: entry.cable,
       provider: nameFor(entry.country), format: entry.direct ? 'Live' : 'Broadcaster site'
     };
   }
   function known(code) {
-    return pinned.filter(entry => code === 'world' || code === entry.country).map(channel);
+    return pinned.concat(cable).filter(entry => code === 'world' || code === entry.country).map(channel);
   }
   function approved(source, title) {
     const host = source.hostname.toLowerCase();
     if (source.protocol !== 'https:' || source.username || source.password ||
-        !/\.(m3u8|mp4|webm)$/i.test(source.pathname) || premium.test(title)) return false;
+        !/\.(m3u8|mp4|webm)$/i.test(source.pathname)) return false;
     return trustedHosts.some(domain => host === domain || host.endsWith('.' + domain)) ||
       Object.prototype.hasOwnProperty.call(trustedCdns, host) && trustedCdns[host].test(title);
   }
@@ -90,7 +105,8 @@
         if (info) {
           try {
             const source = new URL(line.trim());
-            if (approved(source, info.name)) items.push(channel({country, name: info.name, image: info.image, direct: source.href}));
+            if (approved(source, info.name)) items.push(channel({country, name: info.name, image: info.image,
+              direct: source.href, cable: cableName.test(info.name)}));
           } catch (_) { /* Ignore invalid entries. */ }
         }
         info = null;

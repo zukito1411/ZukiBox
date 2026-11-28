@@ -14,7 +14,7 @@
     {url: 'https://stremio-animepahe.tsz1da2a.workers.dev/manifest.json', id: 'org.stremio.animepahe'},
     {url: 'https://catalog.nuvio.tv/manifest.json', id: 'com.nuvio.tmdb.catalogs',
       metadata: true, catalogs: ['popular-movies', 'popular-series', 'international-cinema', 'international-series',
-        'movies-by-language', 'series-by-language']}
+        'movies-by-language', 'series-by-language', 'netflix-movies', 'netflix-series']}
   ];
   const describe = (value, length) => String(value || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, length);
   const values = list => Array.isArray(list) ? list : [];
@@ -89,7 +89,7 @@
             types: Array.isArray(resource.types) ? resource.types.filter(type => addonTypes.includes(type)) : types,
             prefixes: Array.isArray(resource.idPrefixes) ? resource.idPrefixes.filter(prefix => typeof prefix === 'string') : prefixes
           };
-        }).filter(resource => ['catalog', 'meta', 'stream'].includes(resource.name) && resource.types.length);
+        }).filter(resource => ['catalog', 'meta', 'stream', 'subtitles'].includes(resource.name) && resource.types.length);
         if (manifest.behaviorHints && manifest.behaviorHints.configurationRequired) {
           throw new Error('Configure this add-on with its provider first, then use the configured URL.');
         }
@@ -164,9 +164,11 @@
           /\.mkv$/i.test(filename) || /\b(?:you must sign in|sign in to continue|go premium|upgrade to premium|configure this add-on|no streams found)\b/i.test(text)) return items;
       if (items.some(item => item.url === url.href)) return items;
       items.push({url: url.href, label: describe(stream.title || stream.name || stream.description, 80),
-        priority: /\.(?:m3u8|mp4|webm)$/i.test(url.pathname) ? 1 : 0});
+        priority: /\.(?:m3u8|mp4|webm)$/i.test(url.pathname) ? 1 : 0,
+        subtitles: values(stream.subtitles).slice(0, 30).filter(item => item && typeof item.url === 'string').map(item =>
+          ({url: item.url, lang: item.lang || item.language, label: item.label}))});
       return items;
-    }, []).sort((a, b) => b.priority - a.priority).slice(0, 6).map(({url, label}) => ({url, label}));
+    }, []).sort((a, b) => b.priority - a.priority).map(({priority, ...item}) => item);
   }
   function verifyPlavioMedia(streams, signal, includeFallbacks) {
     const typed = streams.filter(source => /\.(?:m3u8|mp4|m4v|webm)$/i.test(new URL(source.url).pathname));
@@ -208,13 +210,15 @@
   }
   function watchItem(addon, source, episodeInfo, streams) {
     const suffix = episodeInfo ? ':' + episodeInfo.id : '';
+    const live = source.type === 'tv' || source.type === 'channel';
     const format = episodeInfo && episodeInfo.season && episodeInfo.number ? 'S' + episodeInfo.season + ' E' + episodeInfo.number :
-      source.type === 'movie' ? 'Movie' : source.type === 'series' ? 'Episode' : 'Video';
+      live ? 'Live' : source.type === 'movie' ? 'Movie' : source.type === 'series' ? 'Episode' : 'Video';
     return {
-      id: 'addon-' + addon.id + '-' + source.key + suffix, kind: 'file', title: source.title, year: source.year,
+      id: 'addon-' + addon.id + '-' + source.key + suffix, kind: live ? 'live' : 'file', title: source.title, year: source.year,
       searchTitles: source.searchTitles,
       category: source.category, country: source.country, description: source.description, genre: source.genre, image: source.image,
-      genres: source.genres, dramaSeries: source.dramaSeries, votes: source.votes,
+      genres: source.genres, dramaSeries: source.dramaSeries, votes: source.votes, service: source.service,
+      imdbId: source.imdbId || (/^tt\d+$/.test(source.key) ? source.key : ''),
       provider: addon.name, format, direct: streams[0].url, streams, addon: {url: addon.url, type: source.type, key: source.key},
       episodeInfo: episodeInfo || null
     };
@@ -249,6 +253,7 @@
 
   function topicCatalogs(addon, topic) {
     const catalogs = addon.catalogs.filter(entry => {
+      if (topic.service && !entry.id.startsWith(topic.service + '-')) return false;
       if (topic.category === 'shows') return entry.type === 'series';
       if (topic.category === 'movies') return entry.type === 'movie';
       return true;
@@ -275,7 +280,7 @@
       else if (!isLanguage && !entry.id.startsWith('country_')) fallback.push(request);
     });
     const selected = relevant.length ? relevant : fallback;
-    if (!relevant.length || !addon.metadataOnly) return selected;
+    if ((!relevant.length && !topic.service) || !addon.metadataOnly) return selected;
     const pageable = selected.filter(({entry}) => entry.extra.some(extra => extra.name === 'skip'));
     return selected.concat([20, 40].flatMap(skip => pageable.map(request => Object.assign({}, request, {
       extra: request.extra + (request.extra ? '&' : '') + 'skip=' + skip
@@ -298,7 +303,9 @@
       getJson(endpoint(addon, 'catalog', entry.type, entry.id, extra), signal)
         .then(data => values(data && data.metas).map(item => {
           if (item && origin && !item.country) item = Object.assign({}, item, {country: origin.code});
-          return asTitle(item, entry.type, addon);
+          const title = asTitle(item, entry.type, addon);
+          if (title && topic && topic.service) title.service = topic.service;
+          return title;
         }).filter(Boolean))
         .catch(() => [])
     )).then(batches => {
@@ -478,6 +485,13 @@
     const id = item.episodeInfo ? item.episodeInfo.id : item.addon.key;
     return limited(signal => stream(addon, item.addon.type, id, signal, true), 12000);
   }
+  function subtitles(addon, item, signal) {
+    if (!addon || !item.addon) return Promise.resolve([]);
+    const {type, key} = item.addon;
+    const id = item.episodeInfo ? item.episodeInfo.id : key;
+    if (!supports(addon, 'subtitles', type, id)) return Promise.resolve([]);
+    return getJson(endpoint(addon, 'subtitles', type, id), signal).then(data => values(data && data.subtitles)).catch(() => []);
+  }
   window.ZukiBoxAddons = {install, loadBuiltIns, find, findMovieBox, findIndexed, indexedEpisodes,
-    episodes, watchEpisode, refreshStreams, limited};
+    episodes, watchEpisode, refreshStreams, subtitles, limited};
 })();

@@ -40,6 +40,7 @@ jobs:
           node --check web/catalog.js
           node --check web/vidsrc.js
           node --check web/addons.js
+          node --check web/playback.js
           node --check web/tv.js
           node --check web/sources.js
           node --check web/sw.js
