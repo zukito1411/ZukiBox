@@ -11,7 +11,8 @@
       catalogs: ['country_Japan', 'country_Korea', 'country_China', 'sort_Hottest']},
     {url: 'https://stremio-animepahe.tsz1da2a.workers.dev/manifest.json', id: 'org.stremio.animepahe'},
     {url: 'https://catalog.nuvio.tv/manifest.json', id: 'com.nuvio.tmdb.catalogs',
-      metadata: true, catalogs: ['popular-movies', 'popular-series', 'international-cinema', 'international-series']}
+      metadata: true, catalogs: ['popular-movies', 'popular-series', 'international-cinema', 'international-series',
+        'movies-by-language', 'series-by-language']}
   ];
   const describe = (value, length) => String(value || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, length);
   const values = list => Array.isArray(list) ? list : [];
@@ -96,7 +97,10 @@
         const catalogs = values(manifest.catalogs).filter(entry => entry && addonTypes.includes(entry.type) &&
           typeof entry.id === 'string' && entry.id.length > 0 && entry.id.length <= 140).slice(0, metadata ? 32 : 12).map(entry => ({
           type: entry.type, id: entry.id,
-          extra: values(entry.extra).filter(value => value && typeof value.name === 'string').map(value => ({name: value.name, required: value.isRequired === true}))
+          extra: values(entry.extra).filter(value => value && typeof value.name === 'string').map(value => ({
+            name: value.name, required: value.isRequired === true,
+            options: values(value.options).filter(option => typeof option === 'string' && option.length <= 90).slice(0, 80)
+          }))
         }));
         return {url, id: describe(manifest.id, 160), name: describe(manifest.name, 120),
           description: describe(manifest.description, 210), catalogs, resources};
@@ -124,7 +128,7 @@
     const genres = values(item.genres).join(' ') + ' ' + String(item.genre || '');
     if (type === 'anime' || addon && addon.id === 'org.stremio.animepahe' ||
         /^(?:kitsu|mal|anilist):/i.test(item.id) || /\banime\b/i.test(genres) ||
-        /\b(japan|japanese)\b/i.test(genres + ' ' + (item.country || '')) && /\banim(?:ation|ated)\b/i.test(genres)) return 'anime';
+        /\b(jp|japan|japanese)\b/i.test(genres + ' ' + (item.country || '')) && /\banim(?:ation|ated)\b/i.test(genres)) return 'anime';
     if (/\banimation\b|\bcartoon\b/i.test(genres)) return 'cartoons';
     return type === 'movie' ? 'movies' : 'shows';
   }
@@ -137,10 +141,12 @@
     const searchTitles = [item.originalTitle, item.originalName, item.original_title, item.original_name]
       .concat(values(item.alternativeTitles), values(item.alternative_titles))
       .filter(name => typeof name === 'string' && name.length <= 150).slice(0, 12);
+    const genres = (Array.isArray(item.genres) ? item.genres : String(item.genre || '').split(','))
+      .slice(0, 12).map(value => describe(value, 40)).filter(Boolean);
     return {
       key: item.id, type, title, searchTitles, year: year ? year[0] : '',
       category: categoryFor(type, item, addon), country: describe(item.country, 100), image: item.poster || item.background,
-      description: describe(item.description, 520), genre: values(item.genres || item.genre).slice(0, 3).map(value => describe(value, 35)).join(' · '),
+      description: describe(item.description, 520), genres, genre: genres.slice(0, 3).join(' · '),
       videos: values(item.videos).slice(0, 600)
     };
   }
@@ -204,6 +210,7 @@
       id: 'addon-' + addon.id + '-' + source.key + suffix, kind: 'file', title: source.title, year: source.year,
       searchTitles: source.searchTitles,
       category: source.category, country: source.country, description: source.description, genre: source.genre, image: source.image,
+      genres: source.genres, dramaSeries: source.dramaSeries,
       provider: addon.name, format, direct: streams[0].url, streams, addon: {url: addon.url, type: source.type, key: source.key},
       episodeInfo: episodeInfo || null
     };
@@ -236,16 +243,54 @@
     });
   }
 
-  function catalogEntries(addon, query, signal) {
-    if (!query && addon.id === 'org.stremio.animepahe') return Promise.resolve([]);
+  function topicCatalogs(addon, topic) {
+    const catalogs = addon.catalogs.filter(entry => {
+      if (topic.category === 'shows') return entry.type === 'series';
+      if (topic.category === 'movies') return entry.type === 'movie';
+      return true;
+    });
+    const relevant = [];
+    const fallback = [];
+    catalogs.forEach(entry => {
+      const isLanguage = /-by-language$/.test(entry.id);
+      const genre = entry.extra.find(extra => extra.name === 'genre');
+      const country = entry.extra.find(extra => extra.name === 'country');
+      const option = isLanguage && topic.origin ? values(genre && genre.options).find(name => name === topic.origin.language) :
+        !isLanguage && !topic.origin && topic.genre ? values(genre && genre.options).find(name => catalog.genreMatches(name, topic.genre)) : '';
+      const countryOption = topic.origin && values(country && country.options)
+        .find(name => topic.origin.names.includes(catalog.norm(name)));
+      const byCountry = topic.origin && entry.id.startsWith('country_') &&
+        topic.origin.names.includes(catalog.norm(entry.id.slice('country_'.length)));
+      const key = option ? 'genre' : countryOption ? 'country' : '';
+      if (entry.extra.some(extra => extra.required && extra.name !== key)) return;
+      const request = {entry, extra: key ? key + '=' + encodeURIComponent(option || countryOption) : '',
+        origin: (option && isLanguage || countryOption || byCountry) ? topic.origin : null};
+      if (request.extra || byCountry) relevant.push(request);
+      else if (!isLanguage && !entry.id.startsWith('country_')) fallback.push(request);
+    });
+    if (relevant.length === 1 && addon.metadataOnly && relevant[0].entry.extra.some(extra => extra.name === 'skip')) {
+      const request = relevant[0];
+      return [request, Object.assign({}, request, {extra: request.extra + '&skip=20'})];
+    }
+    return relevant.length ? relevant : fallback;
+  }
+
+  function catalogEntries(addon, query, signal, topic) {
+    if ((!query || topic) && addon.id === 'org.stremio.animepahe') return Promise.resolve([]);
     const preferred = addon.catalogs.filter(entry =>
       entry.extra.some(extra => extra.name === 'search') && !entry.extra.some(extra => extra.required && extra.name !== 'search'));
     const browseable = addon.catalogs.filter(entry => !entry.extra.some(extra => extra.required));
     const fallback = browseable.filter(entry => !preferred.includes(entry));
     const specs = query ? preferred.concat(addon.metadataOnly && preferred.length ? [] : fallback) : browseable;
-    return Promise.all(specs.slice(0, 4).map(entry =>
-      getJson(endpoint(addon, 'catalog', entry.type, entry.id, query && preferred.includes(entry) ? 'search=' + encodeURIComponent(query) : ''), signal)
-        .then(data => values(data && data.metas).map(item => asTitle(item, entry.type, addon)).filter(Boolean))
+    const requests = topic ? topicCatalogs(addon, topic) : specs.map(entry => ({
+      entry, extra: query && preferred.includes(entry) ? 'search=' + encodeURIComponent(query) : ''
+    }));
+    return Promise.all(requests.slice(0, 4).map(({entry, extra, origin}) =>
+      getJson(endpoint(addon, 'catalog', entry.type, entry.id, extra), signal)
+        .then(data => values(data && data.metas).map(item => {
+          if (item && origin && !item.country) item = Object.assign({}, item, {country: origin.code});
+          return asTitle(item, entry.type, addon);
+        }).filter(Boolean))
         .catch(() => [])
     )).then(batches => {
       const items = [];
@@ -253,7 +298,7 @@
       for (let index = 0; index < longest; index++) {
         batches.forEach(batch => { if (batch[index]) items.push(batch[index]); });
       }
-      return items.filter(item => !query || catalog.match(item, query));
+      return items.filter(item => topic ? catalog.matchesTopic(item, topic) : !query || catalog.match(item, query));
     });
   }
 
@@ -283,8 +328,12 @@
           const genre = String(subject.genre || '').split(',').slice(0, 6);
           const country = describe(subject.countryName, 90);
           const key = [type, catalog.norm(title), year].join('|');
-          if (!titles.has(key)) {
-            titles.set(key, {title, year, type, genre, country, category: categoryFor(type, {id: '', genres: genre, country}),
+          const dramaSeries = type === 'series' && /^[kcj] dramas?$/i.test(catalog.norm(section.title));
+          const existing = titles.get(key);
+          if (existing && dramaSeries) existing.dramaSeries = true;
+          if (!existing) {
+            titles.set(key, {title, year, type, genre, genres: genre, country, dramaSeries,
+              category: categoryFor(type, {id: '', genres: genre, country}),
               description: describe(subject.description, 520), image: subject.cover && subject.cover.url,
               searchTitles: [describe(subject.postTitle, 150)].filter(Boolean)});
           }
@@ -304,7 +353,10 @@
     if (!providers.length) return Promise.resolve([]);
     return movieBoxListings().then(entries => {
       if (signal && signal.aborted) return [];
-      const picks = query ? entries.map(item => ({item, score: catalog.match(item, query)}))
+      const topic = catalog.searchTopic(query);
+      const picks = topic ? entries.filter(item => catalog.matchesTopic(item, topic))
+        .sort((a, b) => Number(b.dramaSeries) - Number(a.dramaSeries)).slice(0, 12) :
+        query ? entries.map(item => ({item, score: catalog.match(item, query)}))
         .filter(({score}) => score >= 69).sort((a, b) => b.score - a.score).slice(0, 3).map(({item}) => item) :
         ['movies', 'shows', 'anime', 'cartoons'].map(category => entries.find(item => item.category === category)).filter(Boolean);
       return Promise.all(picks.map(item =>
@@ -344,14 +396,16 @@
   }
 
   function find(addons, query, signal, metadata, onPage) {
-    const reference = query ? searchMetadata(addons, query, signal) : Promise.resolve([]);
-    const listings = Promise.all(values(metadata).map(addon => catalogEntries(addon, query, signal)))
+    const topic = catalog.searchTopic(query);
+    const reference = query && !topic ? searchMetadata(addons, query, signal) : Promise.resolve([]);
+    const listings = Promise.all(values(metadata).map(addon => catalogEntries(addon, query, signal, topic)))
       .then(pages => pages.reduce((all, page) => all.concat(page), []));
-    return Promise.all(addons.map(addon => Promise.all([catalogEntries(addon, query, signal),
+    return Promise.all(addons.map(addon => Promise.all([catalogEntries(addon, query, signal, topic),
       supports(addon, 'stream', 'movie', 'tt0000000') || supports(addon, 'stream', 'series', 'tt0000000') ? listings : [],
       reference]).then(([entries, external, fallback]) => {
-        const candidates = entries.concat(external, fallback).sort((a, b) => catalog.match(b, query) - catalog.match(a, query));
-        return resolved(addon, candidates, signal, query ? 9 : 8, onPage);
+        const candidates = entries.concat(external, fallback);
+        if (!topic && query) candidates.sort((a, b) => catalog.match(b, query) - catalog.match(a, query));
+        return resolved(addon, candidates, signal, topic ? 16 : query ? 9 : 8, onPage);
       })
     )).then(pages => pages.reduce((all, page) => all.concat(page), []));
   }

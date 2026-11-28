@@ -214,7 +214,7 @@
   }
   function renderSearch() {
     return '<div class="page"><h1 class="page-title">Search</h1><p class="page-copy">Find free movies, series, anime, cartoons, and live channels.</p>' +
-      '<form id="search-form" class="search-box" role="search"><input id="search-input" type="search" maxlength="120" aria-label="Search titles" placeholder="Try Inception, One Piece or Sherlock" value="' + esc(state.query) + '" autocomplete="off">' +
+      '<form id="search-form" class="search-box" role="search"><input id="search-input" type="search" maxlength="120" aria-label="Search titles" placeholder="Try Inception, K-drama or horror movies" value="' + esc(state.query) + '" autocomplete="off">' +
       '<button id="keyboard-toggle" class="action" type="button" data-action="keyboard" aria-controls="keyboard" aria-pressed="' + state.keyboard + '">TV keyboard</button>' +
       '<button type="submit" class="action primary">Search</button></form>' +
       '<div id="keyboard" class="keyboard"' + (state.keyboard ? '' : ' hidden') + '>' + keyboardKeys() + '</div>' +
@@ -283,11 +283,12 @@
     const category = state.filter;
     const results = state.results.filter(item => category === 'all' || item.category === category);
     const query = state.query.trim();
+    const topic = catalog.searchTopic(query);
     const filters = Object.assign({all: 'All'}, catalog.sectionNames);
     const count = results.length;
     panel.innerHTML = '<div class="filters" aria-label="Search categories">' + Object.entries(filters).map(entry =>
       '<button data-action="filter" data-filter="' + esc(entry[0]) + '" aria-pressed="' + (category === entry[0]) + '">' + esc(entry[1]) + '</button>').join('') + '</div>' +
-      '<p class="status" role="status">' + esc(state.searchStatus || (query ? '' : 'Browse the catalog or enter a title.')) + '</p>' +
+      '<p class="status" role="status">' + esc(state.searchStatus || (topic ? topic.label : query ? '' : 'Search by title, genre, or country.')) + '</p>' +
       (count ? '<div class="grid">' + results.map(card).join('') + '</div>' : (query && !state.searchBusy ?
         '<p class="empty">No free in-app stream found for this search.</p><button class="action" data-action="home">Browse free titles</button>' : ''));
     wireImages(panel);
@@ -298,7 +299,8 @@
   }
   function mergeSearchResults(items, query) {
     if (!query) return mergeResults(items);
-    const matched = items.map(item => ({item, score: catalog.match(item, query)}))
+    const topic = catalog.searchTopic(query);
+    const matched = items.map(item => ({item, score: topic ? Number(catalog.matchesTopic(item, topic)) : catalog.match(item, query)}))
       .filter(({item, score}) => score && item.kind !== 'external')
       .sort((a, b) => b.score - a.score || Number(Boolean(b.item.direct)) - Number(Boolean(a.item.direct)));
     return mergeResults(matched.map(({item}) => item));
@@ -314,8 +316,9 @@
     const cached = entry && Date.now() - entry.time < 5 * 60 * 1000 ? entry.items : null;
     state.results = mergeSearchResults(available.concat(cached || []), query);
     state.searchBusy = cacheKey.length >= 2 && !cached;
-    state.searchStatus = state.searchBusy ? 'Checking free streaming sources…' :
-      query.length === 1 ? 'Enter two or more characters.' : cached ? 'Free results from the catalog and connected sources.' : '';
+    const topic = catalog.searchTopic(query);
+    state.searchStatus = state.searchBusy ? (topic ? 'Checking streams for ' + topic.label.toLowerCase() + '…' : 'Checking free streaming sources…') :
+      query.length === 1 ? 'Enter two or more characters.' : '';
     renderResults();
     if (state.searchBusy) state.searchTimer = setTimeout(() => searchOnline(query, cacheKey), now ? 0 : 550);
   }
@@ -338,7 +341,8 @@
         renderResults();
       }
     }
-    const requests = [catalog.searchArchive(query, signal), catalog.searchCommons(query, signal), sources.nasaCatalog(query, signal)];
+    const topic = catalog.searchTopic(query);
+    const requests = topic ? [] : [catalog.searchArchive(query, signal), catalog.searchCommons(query, signal), sources.nasaCatalog(query, signal)];
     requests.push(builtInAddons.then(metadata => cancelled ? [] : addons.find(enabledAddons(), query, signal, metadata, publish)));
     requests.push(builtInAddons.then(() => cancelled ? [] : addons.findMovieBox(enabledAddons(), query, signal, publish)));
     const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), 22000); });
@@ -794,16 +798,28 @@
     };
     video.addEventListener('error', failed);
     player.waiting = setTimeout(failed, hlsStream ? 20000 : 11000);
-    if (hlsStream && !video.canPlayType('application/vnd.apple.mpegurl')) {
+    if (hlsStream) {
+      let nativeAttempted = false;
+      const tryNative = () => {
+        if (state.player !== player || player.video !== video) return;
+        if (nativeAttempted || !video.canPlayType('application/vnd.apple.mpegurl')) { failed(); return; }
+        nativeAttempted = true;
+        if (player.hls) {
+          const current = player.hls;
+          player.hls = null;
+          current.destroy();
+        }
+        video.src = src;
+      };
       loadHls().then(Hls => {
         if (state.player !== player || player.video !== video) return;
-        if (!Hls.isSupported()) { failed(); return; }
+        if (!Hls.isSupported()) { tryNative(); return; }
         const hls = new Hls();
         player.hls = hls;
-        hls.on(Hls.Events.ERROR, (_, event) => { if (event.fatal) failed(); });
+        hls.on(Hls.Events.ERROR, (_, event) => { if (event.fatal && player.hls === hls) tryNative(); });
         hls.attachMedia(video);
         hls.loadSource(src);
-      }).catch(failed);
+      }).catch(tryNative);
     } else video.src = src;
     startProgress(player);
   }

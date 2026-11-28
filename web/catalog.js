@@ -128,6 +128,29 @@
   const trim = (value, max) => clean(value).replace(/<[^>]*>/g, ' ').replace(/&nbsp;|&amp;/g, ' ').replace(/\s+/g, ' ').slice(0, max);
   const queryTokens = term => norm(term).split(' ').filter(Boolean);
   const titleWords = value => value.split(' ').filter(word => word && !/^(?:a|an|the|of|and)$/.test(word));
+  const origins = [
+    {code: 'KR', language: 'Korean', names: ['south korea', 'republic of korea', 'korea', 'south korean', 'korean']},
+    {code: 'JP', language: 'Japanese', names: ['japan', 'japanese']},
+    {code: 'CN', language: 'Chinese', names: ['china', 'chinese', 'mandarin']},
+    {code: 'TH', language: 'Thai', names: ['thailand', 'thai']},
+    {code: 'PH', language: 'Tagalog', names: ['philippines', 'filipino', 'pinoy', 'tagalog']},
+    {code: 'IN', language: 'Hindi', names: ['india', 'indian', 'hindi', 'bollywood']}
+  ];
+  const genres = new Map([
+    ['action', 'Action'], ['adventure', 'Adventure'], ['animation', 'Animation'],
+    ['comedy', 'Comedy'], ['comedies', 'Comedy'], ['crime', 'Crime'], ['documentary', 'Documentary'],
+    ['documentaries', 'Documentary'], ['drama', 'Drama'], ['dramas', 'Drama'], ['family', 'Family'],
+    ['fantasy', 'Fantasy'], ['history', 'History'], ['historical', 'History'], ['horror', 'Horror'],
+    ['mystery', 'Mystery'], ['romance', 'Romance'], ['romantic', 'Romance'], ['sci fi', 'Science Fiction'],
+    ['scifi', 'Science Fiction'], ['science fiction', 'Science Fiction'], ['thriller', 'Thriller'],
+    ['thrillers', 'Thriller'], ['war', 'War'], ['western', 'Western'], ['westerns', 'Western']
+  ]);
+  const types = new Map([
+    ['tv show', 'shows'], ['tv shows', 'shows'], ['tv series', 'shows'],
+    ['movie', 'movies'], ['movies', 'movies'], ['film', 'movies'], ['films', 'movies'],
+    ['tv', 'shows'], ['series', 'shows'], ['show', 'shows'], ['shows', 'shows'],
+    ['anime', 'anime'], ['cartoon', 'cartoons'], ['cartoons', 'cartoons']
+  ]);
   const alternateNames = {
     'one punch man': ['OnePunchMan', 'Wanpanman'],
     'frieren beyond journeys end': ['Sousou no Frieren'],
@@ -137,6 +160,51 @@
   };
   const isFeatureTitle = value => !/\b(?:official trailer|teaser trailer|official teaser|music video|behind the scenes|making of the movie|deleted scenes|movie clips?|movie review|movie recap|fan edit|interview with)\b/i.test(value) &&
     !/(?:[|·:–—-]\s*|\b(?:official|full)\s+)(?:trailer|teaser|recap|review|soundtrack|lyrics|excerpt)(?:\b|$)/i.test(value);
+
+  function searchTopic(term) {
+    let text = norm(term);
+    if (!text) return null;
+    const compactDrama = text.match(/^([kcj])\s*dramas?(?=$| )/);
+    if (compactDrama) text = {k: 'korean', c: 'chinese', j: 'japanese'}[compactDrama[1]] + ' drama' + text.slice(compactDrama[0].length);
+    const origin = origins.find(item => item.names.some(name => text === name || text.startsWith(name + ' ')));
+    if (origin) {
+      const prefix = origin.names.find(name => text === name || text.startsWith(name + ' '));
+      text = text.slice(prefix.length).trim();
+    }
+    let category = '';
+    for (const [name, value] of types) {
+      if (text !== name && !text.endsWith(' ' + name)) continue;
+      category = value;
+      text = text.slice(0, -name.length).trim();
+      break;
+    }
+    const genre = genres.get(text) || '';
+    if (text && !genre || !origin && !category && !genre) return null;
+    if (origin && genre === 'Drama' && !category) category = 'shows';
+    const label = [origin && origin.language, genre && (origin ? genre.toLowerCase() : genre),
+      category && !(origin && genre === 'Drama' && category === 'shows') && sectionNames[category].toLowerCase()]
+      .filter(Boolean).join(' ');
+    return {origin, genre, category, label};
+  }
+
+  function genreMatches(value, genre) {
+    if (!genre) return true;
+    const name = norm(genre);
+    const words = ' ' + norm(Array.isArray(value) ? value.join(' ') : value) + ' ';
+    return words.includes(' ' + name + ' ') ||
+      genre === 'Science Fiction' && words.includes(' sci fi ');
+  }
+
+  function matchesTopic(item, topic) {
+    if (!item.title || !isFeatureTitle(item.title) || item.kind === 'live' || item.kind === 'external') return false;
+    if (topic.category && item.category !== topic.category) return false;
+    if (topic.origin) {
+      const countries = String(item.country || '').split(/[,/|·]/).map(norm);
+      if (!countries.some(country => country === norm(topic.origin.code) || topic.origin.names.includes(country))) return false;
+    }
+    if (topic.genre === 'Drama' && item.dramaSeries && item.category === 'shows') return true;
+    return genreMatches(item.genres || item.genre, topic.genre);
+  }
 
   function titleScore(title, query) {
     if (!title || !query) return 0;
@@ -282,5 +350,6 @@
     return (compatible ? 2 : 0) + (size > 10e6 && size < 850e6 ? 2 : 0) + (file.source === 'derivative' ? 1 : 0);
   }
 
-  window.ZukiBoxCatalog = {titles, providers, sectionNames, norm, match, isFeatureTitle, searchArchive, searchCommons, resolveArchive};
+  window.ZukiBoxCatalog = {titles, providers, sectionNames, norm, match, isFeatureTitle, searchTopic, matchesTopic,
+    genreMatches, searchArchive, searchCommons, resolveArchive};
 })();
