@@ -6,6 +6,7 @@
   const blender = 'https://video.blender.org';
   const atom = 'http://www.w3.org/2005/Atom';
   const youtube = 'http://www.youtube.com/xml/schemas/2015';
+  const episodePattern = /\b(?:full\s+)?(?:episodes?|ep\.?)[\s#]*0*(\d{1,4})(?:\s*[-–—]\s*0*(\d{1,4}))?\b|\s#(\d{1,4})\s*[-–—]\s*(\d{1,4})\b/i;
   let nasaSeries;
 
   function plain(value) {
@@ -26,9 +27,9 @@
   }
 
   function allowedTitle(title, rule) {
-    if (/\b(?:trailer|teaser|premiere countdown|recap|highlights?|sneak peek|reaction|behind the scenes|shorts|ultra exclusive|members only)\b/i.test(title)) return false;
+    if (/\b(?:trailer|teaser|premiere countdown|recap|highlights?|sneak peek|reaction|behind the scenes|shorts|ultra|members?[- ]only)\b/i.test(title)) return false;
     if (rule === 'movie') return /\bfull (?:movie|film)\b/i.test(title) && !/\b(?:part|pt\.?)\s*\d/i.test(title);
-    if (rule === 'anime') return /(?:complete series|full episode|episode\s*\d+|\bep\.?\s*\d+)/i.test(title);
+    if (rule === 'anime') return /\b(?:complete series|full episodes?)\b/i.test(title) || episodePattern.test(title);
     return /\b(?:full episodes?|episodes?\s*\d+|ep\.?\s*\d+)\b/i.test(title);
   }
   function titleFromFeed(raw, feed) {
@@ -46,22 +47,27 @@
       if (!entry || !/^[A-Za-z0-9_-]{11}$/.test(entry.id) || typeof entry.title !== 'string' ||
           !allowedTitle(entry.title, feed.rule)) return;
       const title = titleFromFeed(entry.title, feed);
-      const match = title.match(/\b(?:full\s+)?(?:episode|ep\.?)\s*0*(\d{1,4})\b/i);
+      const match = title.match(episodePattern);
+      const firstEpisode = match ? Number(match[1] || match[3]) : 0;
+      const lastEpisode = match ? Number(match[2] || match[4]) : 0;
       let group = feed.series || '';
-      if (!group && match && feed.rule === 'episode') {
-        group = title.slice(0, match.index).replace(/[\s:|–—-]+$/g, '').trim();
+      if (!group && match && (feed.rule === 'episode' || feed.groupAnime)) {
+        group = title.slice(0, match.index).replace(/[\s:|–—-]+$/g, '').replace(/\s*\|\s*/g, ' ')
+          .replace(/\s+:/g, ':').trim();
       }
       const item = {
         id: 'yt-' + entry.id, videoId: entry.id, kind: 'youtube', title, category: feed.category, country: feed.country,
         genre: feed.rule === 'movie' ? 'Filipino cinema' : '', aliases: entry.title,
-        format: feed.rule === 'movie' ? 'Full movie' : /complete series/i.test(entry.title) ? 'Complete series' : 'Full episode',
+        format: feed.rule === 'movie' ? 'Full movie' : /complete series/i.test(entry.title) ? 'Complete series' :
+          lastEpisode > firstEpisode ? 'Full episodes' : 'Full episode',
         provider: feed.name, image: 'https://i.ytimg.com/vi/' + entry.id + '/hqdefault.jpg'
       };
       if (group) {
         const videos = groups.get(group) || [];
         const part = title.match(/\((\d{1,2})\/(\d{1,2})\)/);
-        const name = match ? 'Episode ' + Number(match[1]) + (part ? ' · Part ' + part[1] + ' of ' + part[2] : '') : title;
-        videos.push({position: match ? Number(match[1]) : 0, part: part ? Number(part[1]) : 0, name, item});
+        const name = lastEpisode > firstEpisode ? 'Episodes ' + firstEpisode + '–' + lastEpisode :
+          match ? 'Episode ' + firstEpisode + (part ? ' · Part ' + part[1] + ' of ' + part[2] : '') : title;
+        videos.push({position: firstEpisode, part: part ? Number(part[1]) : 0, name, item});
         groups.set(group, videos);
       } else items.push(item);
     });
@@ -114,7 +120,12 @@
         if (!response.ok) throw new Error('Publisher feed unavailable');
         return response.text();
       }).then(xml => {
-        const items = feedItems(feed, parseFeed(xml, feed.channel));
+        const entries = parseFeed(xml, feed.channel);
+        if (feed.groupAnime) {
+          const fresh = new Set(entries.map(entry => entry.id));
+          (snapshot[feed.channel] || []).forEach(entry => { if (!fresh.has(entry.id)) entries.push(entry); });
+        }
+        const items = feedItems(feed, entries);
         if (items.length) all.set(feed.channel, items);
       }).catch(() => {}));
       return Promise.all(incoming).then(publish);

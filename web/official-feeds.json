@@ -2,6 +2,8 @@
   {"channel":"UC1D36wr10qyCfisHulZ5G8Q","name":"Star Cinema","category":"movies","rule":"movie","country":"PH"},
   {"channel":"UCWnK-hvfEoezMXJ5ybrlRLw","name":"Regal Entertainment","category":"movies","rule":"movie","country":"PH"},
   {"channel":"UCGbshtvS9t-8CW11W7TooQg","name":"Muse Asia","category":"anime","rule":"anime","country":"JP"},
+  {"channel":"UCZGEjiTMwMv-Mf-t3VLBlJQ","name":"Ani-One Philippines","category":"anime","rule":"anime","country":"PH","groupAnime":true},
+  {"channel":"UCKwe-CrlORY6sF8kLsFB5qw","name":"Ani-One PH Collection","category":"anime","rule":"anime","country":"PH","groupAnime":true},
   {"channel":"UCKL5hAuzgFQsyrsQKgU0Qng","name":"GMA Network","category":"shows","rule":"episode","country":"PH"},
   {"channel":"UCstEtN0pgOmCf02EdXsGChw","name":"ABS-CBN Entertainment","category":"shows","rule":"episode","country":"PH"},
   {"channel":"UCS7H8U-n5mINVJjJsaRtGHg","name":"Shaun the Sheep Official","category":"cartoons","rule":"cartoon","country":"GB","series":"Shaun the Sheep"}

@@ -4,7 +4,7 @@ ZukiBox is a remote-friendly streaming app for Android TV and Google TV. Use the
 
 [Download the latest Android TV APK](https://github.com/zukito1411/ZukiBox/releases/latest/download/ZukiBox.apk)
 
-The built-in catalog combines Internet Archive, Wikimedia Commons, NASA+, Blender Studio, and official publisher feeds. ZukiBox checks these sources automatically and uses its own player for compatible feeds and the official embedded player for YouTube uploads. Search and playback availability depend on the source and region.
+The built-in catalog combines Internet Archive, Wikimedia Commons, NASA+, Blender Studio, and official publisher feeds. The Anime catalog includes Muse Asia, Ani-One Philippines episodes, and Ani-One PH Collection multi-episode releases. ZukiBox checks these sources automatically and uses its own player for compatible feeds and the official embedded player for YouTube uploads. Search and playback availability depend on the source and region.
 
 **Series** groups videos by show when the source identifies the series. Open an episode list to watch or use **Next episode** in the player. Run `python3 scripts/refresh-official-catalog.py` to refresh the public feed metadata bundled with the browser and Android builds.
 
