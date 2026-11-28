@@ -1,0 +1,181 @@
+(function () {
+  'use strict';
+
+  const youtube = (id, title, category, year, format, provider, description, aliases) => ({
+    id: 'yt-' + id, videoId: id, kind: 'youtube', title, category, year, format, provider, description,
+    aliases: aliases || '', image: 'https://i.ytimg.com/vi/' + id + '/hqdefault.jpg',
+    url: 'https://www.youtube.com/watch?v=' + id
+  });
+
+  const titles = [
+    Object.assign(youtube('eRsGyueVLvQ', 'Sintel', 'cartoons', '2010', '15 min', 'Blender Studio',
+      'A young traveler crosses a wild mountain landscape in search of the dragon she once called her friend.'), {
+      direct: 'https://upload.wikimedia.org/wikipedia/commons/transcoded/7/79/Sintel_movie_-_Blender_Fondation.ogv/Sintel_movie_-_Blender_Fondation.ogv.480p.vp9.webm',
+      url: 'https://video.blender.org/w/2PcJe5aZqozRvH7MJ8BTmC',
+      genre: 'Fantasy adventure', credit: '© Blender Foundation · CC BY 3.0',
+      license: 'https://creativecommons.org/licenses/by/3.0/', aliases: 'dragon animation short animated'
+    }),
+    youtube('1Ibe48SvM88', 'Four Sisters and a Wedding', 'movies', '2013', 'Full movie', 'ABS-CBN Star Cinema',
+      'Four sisters reunite and hatch a plan to stop their younger brother’s wedding. Old family tensions quickly resurface.', 'pinoy filipino tagalog comedy drama'),
+    youtube('1EBKSwYWVSw', 'SPY × FAMILY', 'anime', '2022', 'Season 1', 'Muse Asia',
+      'A spy puts together a cover family with an assassin and a telepath. Everyone has something to hide.', 'spy x family spy family anya anime english sub'),
+    youtube('jbPEBoeYfj0', 'Seven Sundays', 'movies', '2017', 'Full movie', 'ABS-CBN Star Cinema',
+      'The Bonifacio siblings return home to spend Sundays with their father, where they face years of unspoken grievances.', 'pinoy filipino tagalog family drama 7 sundays'),
+    youtube('kd1CecXz1I0', 'One-Punch Man', 'anime', '2015', 'Seasons 1–2', 'Muse Asia',
+      'Saitama can beat almost any foe in a single punch. Finding a challenge is a much bigger problem.', 'one punch man opm anime action saitama'),
+    youtube('UQ7ZE-mGu6c', 'Shaun the Sheep', 'cartoons', '', 'Full episode', 'Shaun the Sheep Official',
+      'In “Bitzer From the Black Lagoon,” strange things start happening around the pond on Mossy Bottom Farm.', 'aardman bitzer from the black lagoon kids stop motion english'),
+    youtube('BvMJ0fNzIok', 'Hello, Love, Goodbye', 'movies', '2019', 'Full movie', 'ABS-CBN Star Cinema',
+      'Two Filipino workers in Hong Kong fall for each other while planning very different futures.', 'hello love goodbye kathryn bernardo alden richards pinoy romance tagalog'),
+    youtube('Y2kGBN52p58', 'Campfire Cooking in Another World', 'anime', '2023', 'Complete series', 'Muse Asia',
+      'A traveler summoned to a fantasy world survives with a peculiar skill that lets him order modern groceries.', 'campfire cooking in another world with my absurd skill isekai anime cooking fel'),
+    Object.assign(youtube('aqz-KE-bpKQ', 'Big Buck Bunny', 'cartoons', '2008', '10 min', 'Blender Studio',
+      'A peaceful rabbit decides he has had enough of the small animals that spoil his woodland afternoon.', 'kids bunny animated comedy short'), {
+      direct: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
+      credit: '© Blender Foundation · CC BY 3.0', license: 'https://creativecommons.org/licenses/by/3.0/'
+    }),
+    youtube('AVd2U3YgBfg', 'Starting Over Again', 'movies', '2014', 'Full movie', 'ABS-CBN Star Cinema',
+      'A former couple crosses paths again years after their breakup and has to reckon with what happened.', 'pinoy filipino tagalog piolo pascual romance'),
+    youtube('dCEWMSK73KA', 'SPY × FAMILY · English Dub', 'anime', '2022', 'Season 1', 'Muse Asia',
+      'The Forger family’s first season with English audio.', 'spy x family spy family anya anime dubbed english dub'),
+    youtube('ggxt0n53EzY', 'Mr. Bean Animated', 'cartoons', '', 'Full episode', 'Mr Bean',
+      'In “In The Pink,” Mr. Bean finds a surprise visitor and comes up with a very Bean-like plan.', 'mr bean animated series kids in the pink'),
+    Object.assign(youtube('OHOpb2fS-cM', 'Tears of Steel', 'movies', '2012', '12 min', 'Blender Studio',
+      'In a futuristic Amsterdam, a group of scientists tries to save a city overrun by machines.', 'live action robot sci-fi science fiction blender short'), {
+      direct: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4',
+      credit: '© Blender Foundation · CC BY 3.0', license: 'https://creativecommons.org/licenses/by/3.0/'
+    }),
+    {
+      id: 'ia-Night_Of_The_Living_Dead_raw_HD_WS', archiveId: 'Night_Of_The_Living_Dead_raw_HD_WS',
+      title: 'Night of the Living Dead', category: 'movies', kind: 'archive', year: '1968',
+      format: 'Full movie', provider: 'Internet Archive', genre: 'Horror', aliases: 'zombie classic george romero',
+      description: 'A group of strangers take shelter in a farmhouse as the dead close in around them.',
+      image: 'https://archive.org/services/img/Night_Of_The_Living_Dead_raw_HD_WS',
+      url: 'https://archive.org/details/Night_Of_The_Living_Dead_raw_HD_WS'
+    }
+  ];
+
+  const sectionNames = {movies: 'Movies', anime: 'Anime', cartoons: 'Cartoons'};
+  const providers = [
+    {name: 'Star Cinema', caption: 'Filipino full movies', category: 'movies', href: 'https://www.youtube.com/@ABSstarcinema', search: 'https://www.youtube.com/@ABSstarcinema/search?query='},
+    {name: 'Muse Asia', caption: 'Licensed anime', category: 'anime', href: 'https://www.youtube.com/@MuseAsia', search: 'https://www.youtube.com/@MuseAsia/search?query='},
+    {name: 'Ani-One Asia', caption: 'Anime · some titles require membership', category: 'anime', href: 'https://www.youtube.com/@AniOneAsia', search: 'https://www.youtube.com/@AniOneAsia/search?query='},
+    {name: 'Shaun the Sheep', caption: 'Official cartoons', category: 'cartoons', href: 'https://www.youtube.com/@shaunthesheep', search: 'https://www.youtube.com/@shaunthesheep/search?query='},
+    {name: 'Blender Studio', caption: 'Open animated films', category: 'cartoons', href: 'https://studio.blender.org/films/', search: 'https://www.youtube.com/@BlenderStudio/search?query='},
+    {name: 'Internet Archive', caption: 'Public domain & openly licensed films', category: 'movies', href: 'https://archive.org/details/feature_films'},
+    {name: 'Wikimedia Commons', caption: 'Open video library', category: 'cartoons', href: 'https://commons.wikimedia.org/wiki/Category:Video_files'},
+    {name: 'JustWatch Philippines', caption: 'Check local services · free and paid', category: 'all', href: 'https://www.justwatch.com/ph', search: 'https://www.justwatch.com/ph/search?q='}
+  ];
+
+  const clean = value => String(Array.isArray(value) ? value[0] || '' : value || '').trim();
+  const norm = value => clean(value).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/×/g, 'x').replace(/[^a-z0-9\u3040-\u30ff\u3400-\u9fff]+/g, ' ').trim();
+  const trim = (value, max) => clean(value).replace(/<[^>]*>/g, ' ').replace(/&nbsp;|&amp;/g, ' ').replace(/\s+/g, ' ').slice(0, max);
+  const queryTokens = term => norm(term).split(' ').filter(Boolean).slice(0, 9);
+  const match = (item, term) => {
+    const title = norm(item.title);
+    const all = norm([item.title, item.aliases, item.provider, item.year, item.genre].filter(Boolean).join(' '));
+    const tokens = queryTokens(term);
+    if (!tokens.length || !tokens.every(token => all.indexOf(token) !== -1)) return 0;
+    return title === norm(term) ? 100 : title.indexOf(norm(term)) !== -1 ? 75 : tokens.every(token => title.indexOf(token) !== -1) ? 50 : 20;
+  };
+  const safeArchiveId = value => /^[\w.-]{1,120}$/.test(value) && value !== '.' && value !== '..';
+  const openLicense = value => {
+    const license = clean(value).toLowerCase();
+    return /creativecommons\.org\/(licenses\/(by|by-sa|by-nc|by-nc-sa|by-nd|by-nc-nd)\/|publicdomain\/(mark|zero)\/)|\bpublic domain\b|\bcc[- ](?:by|zero)\b|^cc0$/.test(license);
+  };
+  const archiveType = value => /\banime\b|japanese animation/i.test(value) ? 'anime' : /\banimation\b|\bcartoons?\b|animated/i.test(value) ? 'cartoons' : 'movies';
+  const yearFrom = value => (clean(value).match(/\b(?:18|19|20)\d\d\b/) || [''])[0];
+
+  function getJson(url, signal) {
+    return fetch(url, {signal}).then(response => {
+      if (!response.ok) throw new Error('Source unavailable');
+      return response.json();
+    });
+  }
+
+  function searchArchive(term, signal) {
+    const tokens = queryTokens(term);
+    if (!tokens.length) return Promise.resolve([]);
+    const title = tokens.map(token => '"' + token + '"').join(' AND ');
+    const licensed = '(licenseurl:creativecommons.org* OR licenseurl:https\\:\\/\\/creativecommons.org* OR licenseurl:http\\:\\/\\/creativecommons.org* OR rights:"public domain")';
+    const q = 'mediatype:movies AND title:(' + title + ') AND (collection:feature_films OR collection:animationandcartoons OR collection:classic_tv OR collection:opensource_movies) AND ' + licensed;
+    const params = new URLSearchParams({q, output: 'json', rows: '30', page: '1'});
+    ['identifier', 'title', 'description', 'year', 'date', 'subject', 'collection', 'licenseurl', 'rights'].forEach(field => params.append('fl[]', field));
+    return getJson('https://archive.org/advancedsearch.php?' + params, signal).then(data => {
+      if (!data.response || !Array.isArray(data.response.docs)) throw new Error('Archive search unavailable');
+      return data.response.docs.filter(doc =>
+        safeArchiveId(clean(doc.identifier)) &&
+        trim(doc.title, 150) &&
+        (openLicense(doc.licenseurl) || openLicense(doc.rights))
+      ).map(doc => {
+        const id = clean(doc.identifier);
+        return {
+          id: 'ia-' + id, archiveId: id, kind: 'archive', title: trim(doc.title, 150),
+          category: archiveType([doc.subject, doc.collection].join(' ')), year: yearFrom(doc.year || doc.date),
+          aliases: trim([doc.subject, doc.collection].join(' '), 240), format: 'Archive video',
+          description: trim(doc.description, 420), provider: 'Internet Archive',
+          image: 'https://archive.org/services/img/' + id, url: 'https://archive.org/details/' + id
+        };
+      });
+    });
+  }
+
+  function searchCommons(term, signal) {
+    if (!queryTokens(term).length) return Promise.resolve([]);
+    const params = new URLSearchParams({
+      action: 'query', generator: 'search', gsrsearch: queryTokens(term).join(' ') + ' filetype:video',
+      gsrnamespace: '6', gsrlimit: '22', prop: 'videoinfo', viprop: 'url|extmetadata|mime|size|derivatives',
+      viurlwidth: '480', format: 'json', origin: '*'
+    });
+    return getJson('https://commons.wikimedia.org/w/api.php?' + params, signal).then(data => {
+      if (data.error) throw new Error('Commons search unavailable');
+      const pages = Object.values((data.query || {}).pages || {});
+      return pages.map(page => {
+        const video = (page.videoinfo || [])[0];
+        if (!video) return null;
+        const metadata = video.extmetadata || {};
+        const tag = name => clean(metadata[name] && metadata[name].value);
+        const title = page.title.replace(/^File:/, '').replace(/\.[\w]{2,5}$/, '').replace(/_/g, ' ');
+        const description = trim(tag('ImageDescription'), 420);
+        const categories = tag('Categories');
+        const duration = Number(video.duration || 0);
+        if (!openLicense(tag('LicenseUrl') + ' ' + tag('LicenseShortName'))) return null;
+        if (!/\b(film|animation|cartoon|anime|movie|episode)\b/i.test([title, categories].join(' '))) return null;
+        if ((duration > 0 && duration < 120) || /\b(trailer|teaser|interview|making.of|clip|excerpt|reaction|review)\b/i.test(title)) return null;
+        const encodings = ['480p.mp4', '360p.mp4', '480p.vp9.webm', '360p.vp9.webm', '480p.webm', '360p.webm'];
+        const files = video.derivatives || [];
+        const stream = encodings.map(key => files.find(file => file.transcodekey === key)).find(Boolean);
+        return {
+          id: 'wm-' + page.pageid, kind: 'file', title: title.slice(0, 150),
+          category: archiveType(title + ' ' + categories), year: yearFrom(tag('DateTimeOriginal')),
+          description, aliases: trim(categories, 180), format: duration ? Math.round(duration / 60) + ' min' : 'Open video',
+          provider: 'Wikimedia Commons', credit: trim(tag('Artist'), 90) + (tag('LicenseShortName') ? ' · ' + trim(tag('LicenseShortName'), 60) : ''),
+          license: tag('LicenseUrl'),
+          image: video.thumburl, url: 'https://commons.wikimedia.org/wiki/' + encodeURIComponent(page.title.replace(/ /g, '_')),
+          direct: (stream && stream.src) || video.url
+        };
+      }).filter(Boolean);
+    });
+  }
+
+  function resolveArchive(item, signal) {
+    return getJson('https://archive.org/metadata/' + encodeURIComponent(item.archiveId), signal).then(data => {
+      const meta = data.metadata || {};
+      if (!openLicense(meta.licenseurl) && !openLicense(meta.rights)) throw new Error('Open license unavailable');
+      if (meta['access-restricted-item'] === 'true' || meta['access-restricted-item'] === true) throw new Error('Restricted');
+      const videos = (data.files || []).filter(file => /\.mp4$/i.test(file.name) && !/(__ia_thumb|sample|preview|trailer)/i.test(file.name) && file.private !== 'true');
+      videos.sort((a, b) => scoreArchiveFile(b) - scoreArchiveFile(a));
+      if (!videos.length) throw new Error('Compatible video unavailable');
+      const parts = videos[0].name.split('/').map(encodeURIComponent).join('/');
+      return 'https://archive.org/download/' + encodeURIComponent(item.archiveId) + '/' + parts;
+    });
+  }
+
+  function scoreArchiveFile(file) {
+    const size = Number(file.size) || 0;
+    const compatible = /h\.264|512kb mpeg4|mpeg4/i.test(file.format || '');
+    return (compatible ? 2 : 0) + (size > 10e6 && size < 850e6 ? 2 : 0) + (file.source === 'derivative' ? 1 : 0);
+  }
+
+  window.ZukiBoxCatalog = {titles, providers, sectionNames, norm, match, searchArchive, searchCommons, resolveArchive};
+})();

@@ -1,0 +1,14 @@
+{
+  "name": "ZukiBox",
+  "short_name": "ZukiBox",
+  "id": "./",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#0c1015",
+  "background_color": "#0c1015",
+  "icons": [
+    {"src":"assets/icon.png","sizes":"192x192","type":"image/png","purpose":"any"},
+    {"src":"assets/icon-512.png","sizes":"512x512","type":"image/png","purpose":"any maskable"}
+  ]
+}

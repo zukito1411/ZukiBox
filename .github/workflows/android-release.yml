@@ -1,0 +1,51 @@
+name: ZukiBox Android TV APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: zukibox-android-release
+  queue: max
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install pinned Android SDK tools
+        run: sdkmanager --install 'platforms;android-35' 'build-tools;36.0.0'
+
+      - name: Verify web assets and assemble the Android TV APK
+        env:
+          ZUKIBOX_VERSION_CODE: ${{ github.run_number }}
+        run: |
+          node --check web/app.js
+          node --check web/catalog.js
+          node --check web/sw.js
+          bash scripts/build-android.sh
+
+      - name: Sign with the permanent key and publish the APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: bash scripts/publish-android.sh

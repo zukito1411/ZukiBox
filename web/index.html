@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c1015">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="description" content="Find free movies, anime and cartoons in a TV app built for your remote.">
+  <title>ZukiBox</title>
+  <link rel="icon" href="assets/icon.png">
+  <link rel="apple-touch-icon" href="assets/icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="catalog.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <button class="brand" data-action="tab" data-tab="home" aria-label="ZukiBox home"><img class="brand-logo" src="assets/zuki-logo.png" alt=""><span>ZukiBox</span></button>
+    <nav class="tabs" aria-label="Browse">
+      <button data-action="tab" data-tab="home">Home</button>
+      <button data-action="tab" data-tab="movies">Movies</button>
+      <button data-action="tab" data-tab="anime">Anime</button>
+      <button data-action="tab" data-tab="cartoons">Cartoons</button>
+    </nav>
+    <nav class="tools" aria-label="Search and saved titles">
+      <button data-action="tab" data-tab="search"><span class="icon search-icon" aria-hidden="true"></span><span>Search</span></button>
+      <button data-action="tab" data-tab="saved"><span class="icon save-icon" aria-hidden="true"></span><span>My List</span></button>
+    </nav>
+  </header>
+  <main id="browse" aria-label="ZukiBox catalog"></main>
+  <footer id="footer">
+    <span><img class="brand-logo small" src="assets/zuki-logo.png" alt=""> ZukiBox</span>
+    <button data-action="help">Remote &amp; sources</button>
+  </footer>
+  <div id="overlay" class="overlay" hidden></div>
+  <div id="announcement" class="visually-hidden" aria-live="polite"></div>
+  <noscript>Turn on JavaScript in your TV browser to use ZukiBox.</noscript>
+</body>
+</html>

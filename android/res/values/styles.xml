@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ZukiBox</string>
+    <style name="Theme.ZukiBox" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0C1015</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:colorAccent">#A7FFE0</item>
+    </style>
+</resources>

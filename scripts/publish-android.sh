@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+export LC_ALL=C
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+: "${sdk:?Set ANDROID_HOME or ANDROID_SDK_ROOT.}"
+: "${GITHUB_REPOSITORY:?Set the GitHub repository.}"
+: "${GITHUB_SHA:?Set the release commit.}"
+: "${GITHUB_RUN_NUMBER:?Set the release number.}"
+apksigner="$sdk/build-tools/36.0.0/apksigner"
+vault_tag="zukibox-private-signing-vault-v1"
+vault_file="ZukiBox-private-signing-vault-v1.tar.gz"
+tag="android-v1.0.$GITHUB_RUN_NUMBER"
+workspace="$(mktemp -d)"
+trap 'rm -rf -- "$workspace"' EXIT
+key="$workspace/keystore"
+alias="zukibox"
+
+fail() { echo "::error::$*" >&2; exit 1; }
+
+releases="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100")"
+vault="$(jq -c --arg tag "$vault_tag" '.[][] | select(.tag_name == $tag)' <<< "$releases")"
+published="$(jq -c '[.[][] | select(.draft == false and (.tag_name | startswith("android-v1.0.")))]' <<< "$releases")"
+new_vault=false
+
+if [[ -n "$vault" ]]; then
+  [[ "$(jq -r '.draft' <<< "$vault")" == true ]] || fail "The signing vault must be a private draft."
+fi
+
+if [[ -n "$vault" ]] && jq -e --arg file "$vault_file" 'any(.assets[]; .name == $file)' <<< "$vault" >/dev/null; then
+  gh release download "$vault_tag" --pattern "$vault_file" --dir "$workspace"
+  for file in keystore store-password key-alias key-password; do
+    tar -xOzf "$workspace/$vault_file" "$file" > "$workspace/$file"
+    test -s "$workspace/$file" || fail "The signing vault is incomplete."
+  done
+  store_password="$(cat "$workspace/store-password")"
+  alias="$(cat "$workspace/key-alias")"
+  key_password="$(cat "$workspace/key-password")"
+else
+  [[ "$(jq 'length' <<< "$published")" == 0 ]] || fail "The signing vault is missing. Restore the original key backup before publishing."
+  if [[ -n "$vault" ]]; then
+    jq -e '(.assets | length) == 0' <<< "$vault" >/dev/null || fail "The signing vault has an unexpected asset."
+  fi
+  new_vault=true
+  if [[ -n "${ANDROID_KEYSTORE_BASE64:-}${ANDROID_KEYSTORE_PASSWORD:-}${ANDROID_KEY_ALIAS:-}${ANDROID_KEY_PASSWORD:-}" ]]; then
+    [[ -n "${ANDROID_KEYSTORE_BASE64:-}" && -n "${ANDROID_KEYSTORE_PASSWORD:-}" && -n "${ANDROID_KEY_ALIAS:-}" && -n "${ANDROID_KEY_PASSWORD:-}" ]] ||
+      fail "Configure all four Android signing secrets together."
+    printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$key"
+    store_password="$ANDROID_KEYSTORE_PASSWORD"
+    key_password="$ANDROID_KEY_PASSWORD"
+    alias="$ANDROID_KEY_ALIAS"
+  else
+    store_password="$(openssl rand -hex 32)"
+    key_password="$store_password"
+    printf '::add-mask::%s\n' "$store_password"
+    ZUKIBOX_STORE_PASSWORD="$store_password" keytool -genkeypair -storetype PKCS12 \
+      -keystore "$key" -alias "$alias" -storepass:env ZUKIBOX_STORE_PASSWORD \
+      -keyalg RSA -keysize 3072 -validity 10000 -dname 'CN=ZukiBox' -noprompt
+  fi
+  printf '%s\n' "$store_password" > "$workspace/store-password"
+  printf '%s\n' "$alias" > "$workspace/key-alias"
+  printf '%s\n' "$key_password" > "$workspace/key-password"
+fi
+
+printf '::add-mask::%s\n' "$store_password" "$key_password"
+export ZUKIBOX_STORE_PASSWORD="$store_password"
+export ZUKIBOX_KEY_PASSWORD="$key_password"
+expected="$(keytool -exportcert -keystore "$key" -alias "$alias" -storepass:env ZUKIBOX_STORE_PASSWORD |
+  sha256sum | cut -d' ' -f1)"
+[[ "$expected" =~ ^[a-f0-9]{64}$ ]] || fail "Could not identify the permanent APK certificate."
+
+# Every public ZukiBox release must attest to the same signer.
+jq -e --arg cert "$expected" 'all(.[]; (.body // "") | split("\n") | index("Signer SHA-256: " + $cert) != null)' \
+  <<< "$published" >/dev/null || fail "The signing certificate differs from an existing ZukiBox release."
+
+apk="build/android/ZukiBox.apk"
+"$apksigner" sign --ks "$key" --ks-key-alias "$alias" \
+  --ks-pass env:ZUKIBOX_STORE_PASSWORD --key-pass env:ZUKIBOX_KEY_PASSWORD \
+  --out "$apk" build/android/ZukiBox-unsigned.apk
+actual="$("$apksigner" verify --print-certs "$apk" | awk '/Signer #1 certificate SHA-256 digest:/ { print $NF }')"
+[[ "$actual" == "$expected" ]] || fail "APK signature verification failed."
+"$sdk/build-tools/36.0.0/zipalign" -c 4 "$apk"
+
+if [[ "$new_vault" == true ]]; then
+  tar -czf "$workspace/$vault_file" -C "$workspace" keystore store-password key-alias key-password
+  if [[ -z "$vault" ]]; then
+    gh release create "$vault_tag" "$workspace/$vault_file" --draft \
+      --title 'PRIVATE ZukiBox signing vault' \
+      --notes 'Contains the permanent signing key. Keep this draft private and retain it for ZukiBox updates.'
+  else
+    gh release upload "$vault_tag" "$workspace/$vault_file"
+  fi
+  draft="$(gh release view "$vault_tag" --json isDraft,assets)"
+  jq -e --arg file "$vault_file" '.isDraft and any(.assets[]; .name == $file)' <<< "$draft" >/dev/null ||
+    fail "The private signing backup could not be verified."
+fi
+
+existing="$(jq -c --arg tag "$tag" '.[] | select(.tag_name == $tag)' <<< "$published")"
+if [[ -n "$existing" ]]; then
+  jq -e --arg sha "$GITHUB_SHA" '(.body // "") | split("\n") | index("Commit: " + $sha) != null' <<< "$existing" >/dev/null ||
+    fail "The release tag already points to a different commit."
+  jq -e 'any(.assets[]; .name == "ZukiBox.apk" and .size > 0)' <<< "$existing" >/dev/null ||
+    fail "The existing release is missing a downloadable APK."
+  echo "Release $tag already contains its verified APK."
+  exit 0
+fi
+
+printf 'Android TV and Google TV APK.\n\nCommit: %s\nSigner SHA-256: %s\n' \
+  "$GITHUB_SHA" "$actual" > "$workspace/release-notes.md"
+
+latest="--latest"
+main_head="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+if [[ "$main_head" != "$GITHUB_SHA" ]]; then latest="--latest=false"; fi
+# A failed asset upload can leave the version as a draft. Retry that same version safely.
+existing_draft="$(jq -c --arg tag "$tag" '.[][] | select(.tag_name == $tag and .draft == true)' <<< "$releases")"
+if [[ -n "$existing_draft" ]]; then
+  jq -e --arg sha "$GITHUB_SHA" '(.body // "") | split("\n") | index("Commit: " + $sha) != null' <<< "$existing_draft" >/dev/null ||
+    fail "The existing release draft belongs to a different commit."
+  gh release upload "$tag" "$apk" --clobber
+  gh release edit "$tag" --draft=false "$latest"
+else
+  gh release create "$tag" "$apk" --target "$GITHUB_SHA" "$latest" \
+    --title "ZukiBox 1.0.$GITHUB_RUN_NUMBER" --notes-file "$workspace/release-notes.md"
+fi
+
+gh release view "$tag" --json isDraft,assets,url |
+  jq -er 'select(.isDraft == false and any(.assets[]; .name == "ZukiBox.apk" and .size > 0)) | .url'
