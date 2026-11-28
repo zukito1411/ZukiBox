@@ -123,15 +123,58 @@
   ];
 
   const clean = value => String(Array.isArray(value) ? value[0] || '' : value || '').trim();
-  const norm = value => clean(value).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/×/g, 'x').replace(/[^a-z0-9\u3040-\u30ff\u3400-\u9fff]+/g, ' ').trim();
+  const norm = value => clean(value).toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f'’]/g, '')
+    .replace(/×/g, 'x').replace(/&/g, ' and ').replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ').trim();
   const trim = (value, max) => clean(value).replace(/<[^>]*>/g, ' ').replace(/&nbsp;|&amp;/g, ' ').replace(/\s+/g, ' ').slice(0, max);
-  const queryTokens = term => norm(term).split(' ').filter(Boolean).slice(0, 9);
+  const queryTokens = term => norm(term).split(' ').filter(Boolean);
+  const titleWords = value => value.split(' ').filter(word => word && !/^(?:a|an|the|of|and)$/.test(word));
+  const alternateNames = {
+    'one punch man': ['OnePunchMan', 'Wanpanman'],
+    'frieren beyond journeys end': ['Sousou no Frieren'],
+    'spy x family': ['Spy Family'],
+    'dan da dan': ['Dandadan'],
+    'shangri la frontier': ['Shangrila Frontier']
+  };
+  const isFeatureTitle = value => !/\b(?:official trailer|teaser trailer|official teaser|music video|behind the scenes|making of the movie|deleted scenes|movie clips?|movie review|movie recap|fan edit|interview with)\b/i.test(value) &&
+    !/(?:[|·:–—-]\s*|\b(?:official|full)\s+)(?:trailer|teaser|recap|review|soundtrack|lyrics|excerpt)(?:\b|$)/i.test(value);
+
+  function titleScore(title, query) {
+    if (!title || !query) return 0;
+    if (title === query) return 100;
+    if (query.length < 3) return 0;
+    if ((' ' + title + ' ').includes(' ' + query + ' ')) return title.startsWith(query + ' ') ? 86 : 78;
+    if (title.replace(/ /g, '') === query.replace(/ /g, '')) return 96;
+    if (/^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+$/u.test(query) && title.includes(query)) return 79;
+    const wanted = titleWords(query);
+    const words = titleWords(title);
+    if (!wanted.length) return 0;
+    if (words.join(' ') === wanted.join(' ')) return 92;
+    if (wanted.length === 1) return wanted[0].length >= 4 && words.some(word => word.startsWith(wanted[0])) ? 58 : 0;
+    let position = 0;
+    for (const word of words) {
+      const token = wanted[position];
+      if (word === token || position === wanted.length - 1 && token.length >= 4 && word.startsWith(token)) position++;
+      if (position === wanted.length) return 69;
+    }
+    return 0;
+  }
   const match = (item, term) => {
+    const query = norm(term);
     const title = norm(item.title);
-    const all = norm([item.title, item.aliases, item.provider, item.year, item.genre].filter(Boolean).join(' '));
-    const tokens = queryTokens(term);
-    if (!tokens.length || !tokens.every(token => all.indexOf(token) !== -1)) return 0;
-    return title === norm(term) ? 100 : title.indexOf(norm(term)) !== -1 ? 75 : tokens.every(token => title.indexOf(token) !== -1) ? 50 : 20;
+    if (!query || !title || !isFeatureTitle(item.title)) return 0;
+    const suffix = String(item.year || '');
+    const byYear = /^\d{4}$/.test(suffix) && query.endsWith(' ' + suffix) ? query.slice(0, -5) : '';
+    const score = value => {
+      const plain = norm(value);
+      const joined = norm(String(value || '').replace(/([\p{L}\p{N}])[-‐‑](?=[\p{L}\p{N}])/gu, '$1'));
+      return Math.max(titleScore(plain, query), titleScore(joined, query),
+        byYear ? titleScore(plain, byYear) : 0);
+    };
+    const names = (Array.isArray(item.searchTitles) ? item.searchTitles : [])
+      .concat(Object.prototype.hasOwnProperty.call(alternateNames, title) ? alternateNames[title] : []);
+    let best = score(item.title);
+    for (const name of names) best = Math.max(best, score(name) * .95);
+    return best;
   };
   const safeArchiveId = value => /^[\w.-]{1,120}$/.test(value) && value !== '.' && value !== '..';
   const openLicense = value => {
@@ -156,7 +199,7 @@
     const licensed = '(licenseurl:creativecommons.org* OR licenseurl:https\\:\\/\\/creativecommons.org* OR licenseurl:http\\:\\/\\/creativecommons.org* OR rights:"public domain")';
     const collection = category === 'movies' ? 'collection:feature_films' :
       category === 'cartoons' ? 'collection:animationandcartoons' :
-      '(collection:feature_films OR collection:animationandcartoons OR collection:classic_tv OR collection:opensource_movies)';
+      '(collection:feature_films OR collection:animationandcartoons OR collection:classic_tv)';
     const q = ['mediatype:movies', title && 'title:(' + title + ')', collection, licensed].filter(Boolean).join(' AND ');
     const params = new URLSearchParams({q, output: 'json', rows: '30', page: '1'});
     if (!title) params.append('sort[]', 'downloads desc');
@@ -165,18 +208,19 @@
       if (!data.response || !Array.isArray(data.response.docs)) throw new Error('Archive search unavailable');
       return data.response.docs.filter(doc =>
         safeArchiveId(clean(doc.identifier)) &&
-        trim(doc.title, 150) && !/\b(?:trailer|teaser|review|reaction|excerpt)\b/i.test(doc.title) &&
+        trim(doc.title, 150) && isFeatureTitle(doc.title) && !/\b(?:trailer|teaser|review|reaction|excerpt)\b/i.test(doc.title) &&
         (openLicense(doc.licenseurl) || openLicense(doc.rights))
       ).map(doc => {
         const id = clean(doc.identifier);
         return {
           id: 'ia-' + id, archiveId: id, kind: 'archive', title: trim(doc.title, 150),
-          category: category || archiveType([doc.subject, doc.collection].join(' ')), year: yearFrom(doc.year || doc.date),
+          category: category || (Array.isArray(doc.collection) && doc.collection.includes('classic_tv') ? 'shows' :
+            archiveType([doc.subject, doc.collection].join(' '))), year: yearFrom(doc.year || doc.date),
           aliases: trim([doc.subject, doc.collection].join(' '), 240), format: 'Archive video',
           description: trim(doc.description, 420), provider: 'Internet Archive',
           image: 'https://archive.org/services/img/' + id, url: 'https://archive.org/details/' + id
         };
-      });
+      }).filter(item => !term || match(item, term));
     });
   }
 
@@ -201,7 +245,8 @@
         const duration = Number(video.duration || 0);
         if (!openLicense(tag('LicenseUrl') + ' ' + tag('LicenseShortName'))) return null;
         if (!/\b(film|animation|cartoon|anime|movie|episode)\b/i.test([title, categories].join(' '))) return null;
-        if ((duration > 0 && duration < 120) || /\b(trailer|teaser|interview|making.of|clip|excerpt|reaction|review)\b/i.test(title)) return null;
+        if (!Number.isFinite(duration) || duration < 240 || !isFeatureTitle(title) ||
+            /\b(trailer|teaser|interview|making.of|clip|excerpt|reaction|review)\b/i.test(title)) return null;
         const encodings = ['480p.mp4', '360p.mp4', '480p.vp9.webm', '360p.vp9.webm', '480p.webm', '360p.webm'];
         const files = video.derivatives || [];
         const stream = encodings.map(key => files.find(file => file.transcodekey === key)).find(Boolean);
@@ -214,7 +259,7 @@
           image: video.thumburl, url: 'https://commons.wikimedia.org/wiki/' + encodeURIComponent(page.title.replace(/ /g, '_')),
           direct: (stream && stream.src) || video.url
         };
-      }).filter(Boolean);
+      }).filter(item => item && match(item, term));
     });
   }
 
@@ -237,5 +282,5 @@
     return (compatible ? 2 : 0) + (size > 10e6 && size < 850e6 ? 2 : 0) + (file.source === 'derivative' ? 1 : 0);
   }
 
-  window.ZukiBoxCatalog = {titles, providers, sectionNames, norm, match, searchArchive, searchCommons, resolveArchive};
+  window.ZukiBoxCatalog = {titles, providers, sectionNames, norm, match, isFeatureTitle, searchArchive, searchCommons, resolveArchive};
 })();

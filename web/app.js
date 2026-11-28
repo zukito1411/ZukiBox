@@ -296,17 +296,24 @@
       if (target) focus(target, false);
     }
   }
+  function mergeSearchResults(items, query) {
+    if (!query) return mergeResults(items);
+    const matched = items.map(item => ({item, score: catalog.match(item, query)}))
+      .filter(({item, score}) => score && item.kind !== 'external')
+      .sort((a, b) => b.score - a.score || Number(Boolean(b.item.direct)) - Number(Boolean(a.item.direct)));
+    return mergeResults(matched.map(({item}) => item));
+  }
   function scheduleSearch(value, now) {
     state.query = value.slice(0, 120);
     clearTimeout(state.searchTimer);
     if (state.searchJob) state.searchJob.cancel();
     const query = state.query.trim();
-    const available = mergeResults(combinedCatalog().concat(channelsFor('world')));
-    const local = query ? available.filter(item => catalog.match(item, query)).sort((a, b) => catalog.match(b, query) - catalog.match(a, query)) : available;
+    const available = combinedCatalog().concat(channelsFor('world'));
     const cacheKey = catalog.norm(query);
-    const cached = state.searchCache.get(cacheKey);
-    state.results = cached ? mergeResults(local.concat(cached)) : local;
-    state.searchBusy = query.length >= 2 && !cached;
+    const entry = state.searchCache.get(cacheKey);
+    const cached = entry && Date.now() - entry.time < 5 * 60 * 1000 ? entry.items : null;
+    state.results = mergeSearchResults(available.concat(cached || []), query);
+    state.searchBusy = cacheKey.length >= 2 && !cached;
     state.searchStatus = state.searchBusy ? 'Checking free streaming sources…' :
       query.length === 1 ? 'Enter two or more characters.' : cached ? 'Free results from the catalog and connected sources.' : '';
     renderResults();
@@ -327,12 +334,13 @@
     const signal = controller && controller.signal || undefined;
     function publish(items) {
       if (!cancelled && state.searchJob === job && items && items.length) {
-        state.results = mergeResults(state.results.concat(items)).sort((a, b) => catalog.match(b, query) - catalog.match(a, query));
+        state.results = mergeSearchResults(state.results.concat(items), query);
         renderResults();
       }
     }
     const requests = [catalog.searchArchive(query, signal), catalog.searchCommons(query, signal), sources.nasaCatalog(query, signal)];
     requests.push(builtInAddons.then(metadata => cancelled ? [] : addons.find(enabledAddons(), query, signal, metadata, publish)));
+    requests.push(builtInAddons.then(() => cancelled ? [] : addons.findMovieBox(enabledAddons(), query, signal, publish)));
     const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), 22000); });
     const settled = requests.map(request => Promise.race([request.catch(() => null), timeout]).then(items => {
       publish(items);
@@ -345,14 +353,13 @@
       state.searchJob = null;
       state.searchBusy = false;
       const failures = sources.filter(source => source === null).length;
-      const remote = sources.reduce((items, source) => items.concat(source || []), [])
-        .sort((a, b) => catalog.match(b, query) - catalog.match(a, query));
-      if (failures === 0) {
+      const remote = mergeSearchResults(sources.reduce((items, source) => items.concat(source || []), []), query);
+      if (failures === 0 && remote.length) {
         if (state.searchCache.size >= 32) state.searchCache.delete(state.searchCache.keys().next().value);
-        state.searchCache.set(cacheKey, remote);
+        state.searchCache.set(cacheKey, {items: remote, time: Date.now()});
       }
-      state.results = mergeResults(state.results.concat(remote));
-      state.searchStatus = failures === 0 ? 'Free results from the catalog and connected sources.' :
+      state.results = mergeSearchResults(state.results.concat(remote), query);
+      state.searchStatus = failures === 0 ? '' :
         failures < requests.length ? 'Some sources are unavailable. Showing results from sources that responded.' :
         'Online sources are unavailable. Showing saved catalog results.';
       renderResults();
@@ -378,8 +385,7 @@
       refreshCatalog();
       if (state.tab === 'search' && !state.modal) {
         const query = state.query.trim();
-        const matched = items.filter(item => !query || catalog.match(item, query));
-        state.results = mergeResults(matched.concat(state.results));
+        state.results = mergeSearchResults(state.results.concat(items), query);
         renderResults();
       }
     }
@@ -409,14 +415,18 @@
       state.addonCatalog = mergeResults(state.addonCatalog.concat(items));
       refreshCatalog();
       if (state.tab === 'search' && !state.modal) {
-        state.results = mergeResults(state.results.concat(items.filter(item => !state.query.trim() || catalog.match(item, state.query))));
+        state.results = mergeSearchResults(state.results.concat(items), state.query.trim());
         renderResults();
       }
     }
     builtInAddons.then(metadata => {
       if (generation !== state.addonGeneration || !enabledAddons().length) return;
       if (state.tab === 'saved' && !state.modal) render();
-      return addons.limited(signal => addons.find(enabledAddons(), '', signal, metadata, publish), 24000);
+      const enabled = enabledAddons();
+      return addons.limited(signal => Promise.all([
+        addons.find(enabled, '', signal, metadata, publish),
+        addons.findMovieBox(enabled, '', signal, publish)
+      ]), 24000);
     }).catch(() => {});
   }
 

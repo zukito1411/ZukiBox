@@ -6,6 +6,8 @@ ZukiBox is a remote-friendly streaming app for Android TV and Google TV. Use the
 
 The built-in catalog combines public Nuvio/Stremio-compatible manifests and open media libraries. PlavioHD and Animee's public Original Audio preset are checked automatically, and AnimePahe is queried when you search. Nuvio Catalog supplies international movie and series metadata, and ZukiBox only lists those results if a stream provider returns a compatible video. Stream links refresh when you start watching. The other sources include Internet Archive, Wikimedia Commons, NASA+, Blender Studio, and publisher feeds.
 
+ZukiBox also reads MovieBox's public discovery feed. It maps listings to a matching title, format, and release year before asking an enabled add-on for a compatible stream. Search matches titles and declared alternate names and filters out trailers and other promotional material.
+
 Playback availability depends on the provider and region. The in-app player uses direct HTTPS video, including MP4 and HLS. Account prompts, premium links, and streams requiring custom request headers are filtered out.
 
 **Series** groups videos by show when the source identifies the series. Open an episode list to watch or use **Next episode** in the player. Run `python3 scripts/refresh-official-catalog.py` to refresh the public feed metadata bundled with the browser and Android builds.
