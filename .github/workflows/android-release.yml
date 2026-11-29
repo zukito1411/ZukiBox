@@ -42,6 +42,7 @@ jobs:
           node --check web/addons.js
           node --check web/playback.js
           node --check web/tv.js
+          node --check web/live-tracks.js
           node --check web/sources.js
           node --check web/player-controls.js
           node --check web/provider-player.js

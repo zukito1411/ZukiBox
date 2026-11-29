@@ -114,6 +114,14 @@ a { color: inherit; }
 .filters { display: flex; flex-wrap: wrap; gap: .65rem; margin: 1.1rem 0; }
 .filters button { border-radius: 7px; padding: .45rem .72rem; background: #1a252b; border: 1px solid #35444c; font-weight: 650; }
 .filters button[aria-pressed="true"] { color: #0d211b; background: var(--accent); }
+.page-title + .search-box { margin-top: 1.25rem; }
+.genre-rail { flex-wrap: nowrap; overflow-x: auto; padding: .42rem; margin: .7rem -.42rem .45rem; scrollbar-width: thin; scroll-padding-inline: .45rem; }
+.genre-rail button { flex: 0 0 auto; white-space: nowrap; }
+.catalog-sort { align-items: center; margin: .65rem 0 1.2rem; }
+.catalog-sort > span, .pager > span { color: var(--muted); font-weight: 650; }
+.pager { display: flex; align-items: center; justify-content: start; gap: .8rem; margin: 1rem 0; }
+.pager .action { min-height: 42px; padding: .4rem .86rem; }
+.pager > span { min-width: 4.15rem; text-align: center; font-variant-numeric: tabular-nums; }
 footer { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1.65rem var(--gutter); color: var(--muted); border-top: 1px solid #242e35; }
 footer > span { display: inline-flex; align-items: center; gap: .65rem; }
 .brand-logo.small { width: 22px; height: 22px; }

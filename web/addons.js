@@ -163,7 +163,7 @@
     const searchTitles = [item.originalTitle, item.originalName, item.original_title, item.original_name]
       .concat(values(item.alternativeTitles), values(item.alternative_titles))
       .filter(name => typeof name === 'string' && name.length <= 150).slice(0, 12);
-    const genres = (Array.isArray(item.genres) ? item.genres : String(item.genre || '').split(','))
+    const genres = (Array.isArray(item.genres) ? item.genres : Array.isArray(item.genre) ? item.genre : String(item.genre || '').split(','))
       .slice(0, 12).map(value => describe(value, 40)).filter(Boolean);
     const ratings = item.app_extras && item.app_extras.ratings;
     const votes = Number(ratings && ratings.imdb && ratings.imdb.votes);
@@ -395,6 +395,39 @@
         .flat().filter(Boolean));
   }
 
+  async function browsePage(category, genre, query, cursor, providers, indexAvailable, signal) {
+    const animated = category === 'anime' || category === 'cartoons';
+    const types = animated ? imdbTypes : [category === 'movies' ? 'movie' : 'series'];
+    const next = {...cursor};
+    const filter = animated ? 'Animation' : genre === 'Science Fiction' ? 'Sci-Fi' : genre;
+    const responses = await Promise.allSettled(types.filter(type => cursor[type] !== null).map(async type => {
+      const previous = cursor[type];
+      const extra = new URLSearchParams();
+      if (filter) extra.set('genre', filter);
+      if (query) extra.set('search', discoveryTerm(query));
+      if (previous) extra.set('skip', String(previous.skip));
+      const suffix = extra.toString().replace(/\+/g, '%20');
+      const data = await getJson(cinema + '/catalog/' + type + '/top' + (suffix ? '/' + suffix : '') + '.json', signal);
+      const metas = values(data && data.metas);
+      const first = metas.find(Boolean);
+      if (!first || previous && first.id === previous.first) {
+        next[type] = null;
+        return [];
+      }
+      next[type] = {skip: (previous ? previous.skip : 0) + metas.length, first: first.id};
+      return metas.map(meta => asTitle(meta, type))
+        .filter(item => item && item.category === category && catalog.hasGenre(item, genre));
+    }));
+    const batches = responses.map(result => result.status === 'fulfilled' ? result.value : []);
+    const rankings = Array.from({length: Math.max(0, ...batches.map(batch => batch.length))}, (_, index) =>
+      batches.map(batch => batch[index]).filter(Boolean)).flat();
+    const checks = providers.slice(0, 4).map(addon => resolved(addon, rankings, signal, 8, null, new Set()));
+    if (indexAvailable && rankings.length) checks.push(vidsrc.match(rankings, signal));
+    const streams = await Promise.all(checks.map(check => check.catch(() => [])));
+    return {rankings, items: streams.flat(), cursor: next, more: types.some(type => next[type] !== null),
+      partial: responses.some(result => result.status === 'rejected')};
+  }
+
   function referenceTitle(type, id, signal) {
     return getJson(cinema + '/meta/' + type + '/' + id + '.json', signal)
       .then(data => asTitle(data && data.meta, type)).catch(() => null);
@@ -563,6 +596,6 @@
     if (!chosen) return Promise.resolve([]);
     return getJson(endpoint(addon, 'subtitles', ...chosen), signal).then(data => values(data && data.subtitles)).catch(() => []);
   }
-  window.ZukiBoxAddons = {install, loadBuiltIns, loadSupplemental, hdhub, offers, find, findMovieBox, findIndexed, indexedEpisodes, popular,
+  window.ZukiBoxAddons = {install, loadBuiltIns, loadSupplemental, hdhub, offers, find, findMovieBox, findIndexed, indexedEpisodes, popular, browsePage,
     episodes, watchEpisode, refreshStreams, subtitles, limited};
 })();

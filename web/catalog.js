@@ -203,7 +203,15 @@
     const name = norm(genre);
     const words = ' ' + norm(Array.isArray(value) ? value.join(' ') : value) + ' ';
     return words.includes(' ' + name + ' ') ||
-      genre === 'Science Fiction' && words.includes(' sci fi ');
+      name === 'science fiction' && /\bsci[ -]?fi\b/.test(words);
+  }
+
+  function hasGenre(item, genre) {
+    if (!genre) return true;
+    return [item, ...(item.alternates || [])].some(source =>
+      genre === 'Drama' && source.dramaSeries ||
+      genre === 'Animation' && ['anime', 'cartoons'].includes(source.category) ||
+      genreMatches([source.genres, source.genre, source.aliases].filter(Boolean), genre));
   }
 
   function matchesTopic(item, topic) {
@@ -363,5 +371,5 @@
   }
 
   window.ZukiBoxCatalog = {titles, providers, sectionNames, norm, match, isFeatureTitle, searchTopic, matchesTopic,
-    genreMatches, searchArchive, searchCommons, resolveArchive};
+    genreMatches, hasGenre, searchArchive, searchCommons, resolveArchive};
 })();

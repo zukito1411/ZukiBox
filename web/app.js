@@ -6,6 +6,7 @@
   const playback = window.ZukiBoxPlayback;
   const vidsrc = window.ZukiBoxVidSrc;
   const tv = window.ZukiBoxTV;
+  const liveTracks = window.ZukiBoxLiveTracks;
   const sources = window.ZukiBoxSources;
   const playerControls = window.ZukiBoxPlayerControls;
   const androidClient = location.hostname === 'appassets.androidplatform.net';
@@ -20,6 +21,11 @@
   const indexed = new Map(catalog.titles.map(item => [item.id, item]));
   const colors = [['#31646d','#15282d'],['#78594a','#392324'],['#58577c','#20213a'],['#31683c','#182b23']];
   const navQuery = 'button:not(:disabled), a[href], input:not(:disabled), [tabindex="0"]';
+  const pageSize = 24;
+  const genres = ['Action', 'Adventure', 'Animation', 'Comedy', 'Crime', 'Documentary', 'Drama', 'Family', 'Fantasy',
+    'History', 'Horror', 'Mystery', 'Romance', 'Science Fiction', 'Sport', 'Thriller', 'War', 'Western'];
+  const browseViews = Object.fromEntries(['movies', 'anime', 'cartoons', 'series'].map(tab =>
+    [tab, {tab, query: '', genre: '', sort: 'trending', page: 0, items: [], ranks: new Map(), cursor: {}, more: true}]));
   const data = load();
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const featured = {
@@ -31,7 +37,8 @@
     searchCache: new Map(), library: {}, automatic: {}, addonCatalog: [], addonGeneration: 0, addonInput: '',
     builtInSources: [],
     keyboardUppercase: false, installing: false, addonStatus: '',
-    tvMode: 'live', tvChannels: {}, tvLoading: new Set()
+    tvMode: 'live', tvChannels: {}, tvLoading: false, tvPage: 0, tvNotice: '',
+    searchGenre: '', searchPage: 0
   };
   const builtInAddons = addons.loadBuiltIns().then(loaded => {
     state.builtInSources = loaded.sources;
@@ -55,10 +62,11 @@
         progress: stored.progress && typeof stored.progress === 'object' ? stored.progress : {},
         addons: Array.isArray(stored.addons) ? stored.addons.filter(addon => addon && addon.url && Array.isArray(addon.resources)).slice(0, 8) : [],
         country: /^(?:[A-Z]{2}|device|world)$/.test(stored.country || '') ? stored.country : 'device',
+        tvEnglishOnly: stored.tvEnglishOnly === true,
         englishCaptions: stored.englishCaptions !== false
       };
     } catch (_) {
-      return {saved: [], progress: {}, addons: [], country: 'device', englishCaptions: true};
+      return {saved: [], progress: {}, addons: [], country: 'device', tvEnglishOnly: false, englishCaptions: true};
     }
   }
   function persist() {
@@ -98,7 +106,7 @@
   }
   function card(item) {
     indexed.set(item.id, item);
-    const metadata = [item.year, item.format, item.provider].filter(Boolean).join(' · ');
+    const metadata = [item.year, item.format, item.kind === 'live' && tv.audioLabel(item), item.provider].filter(Boolean).join(' · ');
     return '<button class="card" data-action="detail" data-id="' + esc(item.id) + '" aria-label="' + esc(item.title + ' · ' + metadata) + '">' +
       art(item, false) + '<span class="card-text"><span class="card-title">' + esc(item.title) + '</span><span class="card-meta">' + esc(metadata) + '</span></span></button>';
   }
@@ -303,52 +311,170 @@
       '<div id="home-catalog" class="shelves">' + catalogShelves() + '</div></div>';
   }
   function renderCategory(tab) {
-    const category = tab === 'series' ? 'shows' : tab;
-    const descriptions = {
-      movies: 'Free full-length films from international sources and open movie archives.',
-      anime: 'Japanese animation, movies and episodes.',
-      cartoons: 'Animated shorts, TV episodes and family favorites.',
-      shows: 'Free series, documentaries, and full episodes from around the world.'
-    };
-    return '<div class="page"><h1 class="page-title">' + (tab === 'series' ? 'TV Series' : catalog.sectionNames[category]) +
-      '</h1><p class="page-copy">' + descriptions[category] + '</p><div id="category-catalog">' + categoryGrid(category) + '</div></div>';
+    const view = browseViews[tab];
+    const name = tab === 'series' ? 'TV Series' : catalog.sectionNames[tab];
+    return '<div class="page"><h1 class="page-title">' + name + '</h1>' +
+      searchFields(view.query, 'Search ' + name.toLowerCase(), view.genre) +
+      '<div class="filters catalog-sort" role="group" aria-label="Sort titles"><span>Sort</span>' +
+      [['trending', 'Trending'], ['newest', 'Newest'], ['title', 'A–Z']].map(([key, label]) =>
+        filterButton('catalog-sort', 'sort', key, label, view.sort)).join('') + '</div>' +
+      '<div id="category-catalog">' + categoryGrid(view) + '</div></div>';
   }
-  function categoryGrid(tab) {
-    const items = categoryItems(tab);
-    return items.length ? '<div class="grid">' + items.map(card).join('') + '</div>' :
-      '<p class="empty">No free videos are listed for this category right now.</p>';
+
+  function filterButton(actionName, field, key, label, selected) {
+    return '<button data-action="' + actionName + '" data-' + field + '="' + esc(key) + '" aria-pressed="' +
+      (key === selected) + '">' + esc(label) + '</button>';
+  }
+
+  function resultPages(items, page, actionName, more, busy) {
+    const start = page * pageSize;
+    const canAdvance = start + pageSize < items.length || more;
+    const pager = position => '<nav class="pager" aria-label="' + (position === 'top' ? 'Go to page' : 'More pages') + '">' +
+      '<button class="action" data-action="' + actionName + '" data-step="-1" data-position="' + position +
+      '"' + (page ? '' : ' disabled') + '>‹ Previous</button><span>Page ' + (page + 1) + '</span>' +
+      '<button class="action" data-action="' + actionName + '" data-step="1" data-position="' + position +
+      '"' + (canAdvance && !busy ? '' : ' disabled') + '>Next ›</button></nav>';
+    const used = Boolean(page || canAdvance);
+    const cards = items.slice(start, start + pageSize);
+    return (used ? pager('top') : '') + (cards.length ? '<div class="grid">' + cards.map(card).join('') + '</div>' : '') +
+      (used && cards.length > 6 ? pager('bottom') : '');
+  }
+
+  function titleKey(item) {
+    return catalog.norm(item.title) + '/' + (item.year || '');
+  }
+
+  function browseItems(view) {
+    const category = view.tab === 'series' ? 'shows' : view.tab;
+    const items = combinedCatalog(view.items).filter(item => item.category === category && item.kind !== 'live' &&
+      catalog.hasGenre(item, view.genre) && (!view.query.trim() || catalog.match(item, view.query)));
+    const rank = item => view.ranks.get(playback.externalImdb(item)) ?? view.ranks.get(titleKey(item)) ?? Number.MAX_SAFE_INTEGER;
+    const newest = (a, b) => (Number(b.year) || 0) - (Number(a.year) || 0);
+    if (view.sort === 'title') return items.sort((a, b) => a.title.localeCompare(b.title));
+    if (view.sort === 'newest') return items.sort(newest);
+    return items.sort((a, b) => rank(a) - rank(b) || (b.votes || 0) - (a.votes || 0) || newest(a, b));
+  }
+
+  function categoryGrid(view) {
+    const items = browseItems(view);
+    view.page = Math.min(view.page, Math.max(0, Math.ceil(items.length / pageSize) - 1));
+    const message = view.busy ? 'Checking more titles…' : view.notice;
+    return (message ? '<p class="status" role="status">' + esc(message) + '</p>' : '') +
+      (!items.length && !view.busy ? '<p class="empty">No playable titles match these filters yet.</p>' : '') +
+      resultPages(items, view.page, 'catalog-page', view.more, view.busy);
+  }
+
+  function focusPage(actionName, position) {
+    const next = browse.querySelector('[data-action="' + actionName + '"][data-position="top"][data-step="' + position + '"]:not(:disabled)');
+    focus(next || browse.querySelector('#category-catalog .card, #results .card') ||
+      browse.querySelector('[data-genre][aria-pressed="true"]'));
+  }
+
+  async function loadBrowse(view, target) {
+    if (view.busy || !view.more || target === undefined && view.loaded) return;
+    const controller = new AbortController();
+    view.controller = controller;
+    view.busy = true;
+    view.loaded = true;
+    view.notice = '';
+    if (state.tab === view.tab) refreshCatalog();
+    const category = view.tab === 'series' ? 'shows' : view.tab;
+    const query = view.query.trim();
+    try {
+      for (let batch = 0; batch < (target === undefined ? 1 : 3); batch++) {
+        const result = await addons.limited(signal =>
+          addons.browsePage(category, view.genre, query, view.cursor, primaryAddons(), androidClient,
+            AbortSignal.any ? AbortSignal.any([signal, controller.signal]) : signal), 11000);
+        if (controller.signal.aborted) return;
+        view.cursor = result.cursor;
+        view.more = result.more;
+        for (const title of result.rankings) {
+          if (view.ranks.has(title.key)) continue;
+          const order = view.ranks.size;
+          view.ranks.set(title.key, order);
+          if (!view.ranks.has(titleKey(title))) view.ranks.set(titleKey(title), order);
+        }
+        view.items = mergeResults(view.items.concat(result.items));
+        if (result.partial) view.notice = 'Some catalogs are unavailable. Next can try again.';
+        if (!view.more || result.partial || target !== undefined && browseItems(view).length > target * pageSize) break;
+      }
+      if (target !== undefined && browseItems(view).length > target * pageSize) view.page = target;
+      else if (target !== undefined && !view.notice && view.more) view.notice = 'No more playable titles in this batch. Select Next to check further.';
+    } catch (_) {
+      if (view.controller === controller) view.notice = 'Online catalogs are unavailable. Select Next to retry.';
+    } finally {
+      if (view.controller === controller) {
+        view.busy = false;
+        if (state.tab === view.tab) {
+          refreshCatalog();
+          if (target !== undefined && !state.modal) focusPage('catalog-page', 1);
+        }
+      }
+    }
+  }
+
+  function resetBrowse(view, delay) {
+    if (view.controller) view.controller.abort();
+    view.controller = null;
+    clearTimeout(view.timer);
+    Object.assign(view, {page: 0, items: [], ranks: new Map(), cursor: {}, more: true, loaded: false, busy: false, notice: ''});
+    refreshCatalog();
+    view.timer = setTimeout(() => loadBrowse(view), delay);
+  }
+
+  function turnCatalogPage(direction) {
+    const view = browseViews[state.tab];
+    const target = view.page + direction;
+    if (target < 0) return;
+    if (target * pageSize >= browseItems(view).length) { loadBrowse(view, target); return; }
+    view.page = target;
+    refreshCatalog();
+    focusPage('catalog-page', direction);
   }
   function selectedCountry() {
     return data.country === 'device' ? tv.defaultCountry() : data.country;
   }
   function channelsFor(country) {
-    const channels = country === 'world' ? Object.values(state.tvChannels).reduce((all, items) => all.concat(items), tv.known(country)) :
+    const world = state.tvChannels.world;
+    const channels = world ? world.filter(item => tv.showMatches(item, country)) :
+      country === 'world' ? tv.known(country).concat(...Object.values(state.tvChannels)) :
       state.tvChannels[country] || tv.known(country);
     const addOnChannels = state.addonCatalog.filter(item => item.kind === 'live' && tv.showMatches(item, country));
     return mergeResults(channels.concat(addOnChannels).filter(item => item.kind === 'live'));
   }
-  function tvCatalog() {
+  function tvItems() {
     const country = selectedCountry();
+    if (state.tvMode === 'shows') return categoryItems('shows').filter(item => tv.showMatches(item, country))
+      .sort((a, b) => (b.votes || 0) - (a.votes || 0) || (Number(b.year) || 0) - (Number(a.year) || 0));
+    const cable = state.tvMode === 'cable';
+    const channels = channelsFor(cable ? 'world' : country).filter(item => Boolean(item.cable) === cable);
+    return channels.filter(item => !cable || !data.tvEnglishOnly || tv.audioRank(item) === 2)
+      .sort((a, b) => (cable ? tv.audioRank(b) - tv.audioRank(a) : 0) ||
+        Number(tv.showMatches(b, country)) - Number(tv.showMatches(a, country)) || a.title.localeCompare(b.title));
+  }
+  function tvCatalog() {
     const mode = state.tvMode;
     const live = mode === 'live';
     const cable = mode === 'cable';
-    const channels = channelsFor(country);
-    const localCable = cable ? channels.filter(item => item.cable) : [];
-    const international = cable && country !== 'world' ? channelsFor('world').filter(item =>
-      item.cable && item.country !== country) : [];
-    const sources = live ? channels.filter(item => !item.cable) : cable ? localCable :
-      categoryItems('shows').filter(item => tv.showMatches(item, country));
-    return '<div class="filters" aria-label="TV views">' +
+    const items = tvItems();
+    const loading = mode !== 'shows' && state.tvLoading;
+    state.tvPage = Math.min(state.tvPage, Math.max(0, Math.ceil(items.length / pageSize) - 1));
+    return '<div class="filters" role="group" aria-label="TV views">' +
       '<button data-action="tv-mode" data-mode="live" aria-pressed="' + live + '">Live channels</button>' +
       '<button data-action="tv-mode" data-mode="cable" aria-pressed="' + cable + '">Cable Channels</button>' +
       '<button data-action="tv-mode" data-mode="shows" aria-pressed="' + (mode === 'shows') + '">TV shows</button></div>' +
+      (cable ? '<div class="filters catalog-sort" role="group" aria-label="Cable audio language"><span>Audio</span>' +
+        filterButton('tv-audio', 'audio', 'preferred', 'English first', data.tvEnglishOnly ? 'only' : 'preferred') +
+        filterButton('tv-audio', 'audio', 'only', 'English only', data.tvEnglishOnly ? 'only' : 'preferred') +
+        '</div><div class="actions broadcaster-links" role="group" aria-label="Broadcaster sites">' +
+        tv.broadcasterOptions().map(item => link(esc(item.title) + ' · Site', item.url, 'action')).join('') + '</div>' : '') +
       '<section class="section tv-list"><h2>' + (live ? 'Live channels' : cable ? 'Cable Channels' : 'Free TV shows') + '</h2>' +
-      (sources.length ? '<div class="grid">' + sources.map(card).join('') + '</div>' :
-        (international.length ? '' :
-          '<p class="empty">' + (live || cable ? 'No public channels found for this selection.' : 'No free shows listed for this country.') + '</p>')) +
-      ((live || cable) && state.tvLoading.has(country) ? '<p class="status" role="status">Checking public live channels…</p>' : '') +
-      '</section>' + (international.length ? '<section class="section tv-list"><h2>International cable channels</h2>' +
-        '<div class="grid">' + international.map(card).join('') + '</div></section>' : '');
+      (loading ? '<p class="status" role="status">Checking the global channel directory…</p>' :
+        mode !== 'shows' && state.tvNotice ? '<p class="status" role="status">' + esc(state.tvNotice) + '</p>' : '') +
+      (!items.length && !loading ? '<p class="empty">' +
+        (cable && data.tvEnglishOnly ? 'No feeds list English audio for this view.' :
+          mode === 'shows' ? 'No free shows listed for this country.' : 'No public channels found for this selection.') + '</p>' : '') +
+      resultPages(items, state.tvPage, 'tv-page', false, false) + '</section>';
   }
   function renderTV() {
     const country = tv.nameFor(selectedCountry());
@@ -359,14 +485,20 @@
   }
   function loadChannels() {
     const country = selectedCountry();
-    if (state.tvMode === 'shows' || state.tvChannels[country] || state.tvLoading.has(country)) return;
-    state.tvLoading.add(country);
+    if (state.tvMode === 'shows' || state.tvChannels.world || state.tvLoading) return;
+    state.tvLoading = true;
+    state.tvNotice = '';
     refreshCatalog();
-    addons.limited(signal => tv.load(country, signal), 8000).then(result => {
-      state.tvChannels[country] = result;
-    }).catch(() => {}).then(() => {
-      state.tvLoading.delete(country);
-      refreshCatalog();
+    addons.limited(signal => tv.load('world', signal), 16000).then(result => {
+      state.tvChannels.world = result;
+    }).catch(async () => {
+      state.tvNotice = 'The global directory is unavailable. Showing saved and regional feeds.';
+      if (country !== 'world' && !state.tvChannels[country]) {
+        state.tvChannels[country] = await addons.limited(signal => tv.loadRegional(country, signal), 6500).catch(() => tv.known(country));
+      }
+    }).finally(() => {
+      state.tvLoading = false;
+      if (state.tab === 'shows') refreshCatalog();
     });
   }
   function renderSaved() {
@@ -382,13 +514,19 @@
       (url ? '<button class="wide" type="button" data-action="shift">Shift</button>' : '<button class="wide" type="button" data-action="key" data-key="space">Space</button>') +
       '<button class="wide" type="button" data-action="key" data-key="delete">Delete</button>';
   }
-  function renderSearch() {
-    return '<div class="page"><h1 class="page-title">Search</h1><p class="page-copy">Find free movies, series, anime, cartoons, and live channels.</p>' +
-      '<form id="search-form" class="search-box" role="search"><input id="search-input" type="search" maxlength="120" aria-label="Search titles" placeholder="Try Inception, K-drama or horror movies" value="' + esc(state.query) + '" autocomplete="off">' +
+  function searchFields(query, placeholder, genre) {
+    return '<form id="search-form" class="search-box" role="search"><input id="search-input" type="search" maxlength="120" aria-label="Search titles" placeholder="' +
+      esc(placeholder) + '" value="' + esc(query) + '" autocomplete="off">' +
       '<button id="keyboard-toggle" class="action" type="button" data-action="keyboard" aria-controls="keyboard" aria-pressed="' + state.keyboard + '">TV keyboard</button>' +
       '<button type="submit" class="action primary">Search</button></form>' +
-      '<div id="keyboard" class="keyboard"' + (state.keyboard ? '' : ' hidden') + '>' + keyboardKeys() + '</div>' +
-      '<div id="results"></div></div>';
+      '<div class="filters genre-rail" role="group" aria-label="Filter by genre">' +
+      filterButton('catalog-genre', 'genre', '', 'All genres', genre) +
+      genres.map(name => filterButton('catalog-genre', 'genre', name, name === 'Science Fiction' ? 'Sci-fi' : name, genre)).join('') +
+      '</div><div id="keyboard" class="keyboard"' + (state.keyboard ? '' : ' hidden') + '>' + keyboardKeys() + '</div>';
+  }
+  function renderSearch() {
+    return '<div class="page"><h1 class="page-title">Search</h1>' +
+      searchFields(state.query, 'Try Inception, K-drama or horror movies', state.searchGenre) + '<div id="results"></div></div>';
   }
   function renderAddons() {
     return '<div class="page"><h1 class="page-title">Manage add-ons</h1><p class="page-copy">Built-in sources load automatically. You can also add a personal Stremio-compatible HTTPS manifest.</p>' +
@@ -425,6 +563,7 @@
   }
 
   function sourceRank(item) {
+    if (item.kind === 'live') return tv.audioRank(item);
     if (item.kind === 'collection') return 4;
     if (item.streams && item.streams.length && item.streams.every(stream => stream.native)) return 2.5;
     if (item.direct || item.kind === 'archive' || item.kind === 'blender') return 3;
@@ -484,15 +623,16 @@
     const selected = document.activeElement;
     const focusKey = panel.contains(selected) ? actionKey(selected) : '';
     const category = state.filter;
-    const results = state.results.filter(item => category === 'all' || item.category === category);
+    const results = state.results.filter(item => (category === 'all' || item.category === category) && catalog.hasGenre(item, state.searchGenre));
     const query = state.query.trim();
     const topic = catalog.searchTopic(query);
     const filters = Object.assign({all: 'All'}, catalog.sectionNames);
     const count = results.length;
+    state.searchPage = Math.min(state.searchPage, Math.max(0, Math.ceil(count / pageSize) - 1));
     panel.innerHTML = '<div class="filters" aria-label="Search categories">' + Object.entries(filters).map(entry =>
       '<button data-action="filter" data-filter="' + esc(entry[0]) + '" aria-pressed="' + (category === entry[0]) + '">' + esc(entry[1]) + '</button>').join('') + '</div>' +
       '<p class="status" role="status">' + esc(state.searchStatus || (topic ? topic.label : query ? '' : 'Search by title, genre, or country.')) + '</p>' +
-      (count ? '<div class="grid">' + results.map(card).join('') + '</div>' : (query && !state.searchBusy ?
+      (count ? resultPages(results, state.searchPage, 'search-page', false, false) : ((query || state.searchGenre) && !state.searchBusy ?
         '<p class="empty">No free in-app stream found for this search.</p><button class="action" data-action="home">Browse free titles</button>' : ''));
     wireImages(panel);
     if (focusKey) {
@@ -510,6 +650,7 @@
       (b.votes || 0) - (a.votes || 0) || sourceRank(b) - sourceRank(a));
   }
   function scheduleSearch(value, now) {
+    if (state.query !== value) state.searchPage = 0;
     state.query = value.slice(0, 120);
     clearTimeout(state.searchTimer);
     if (state.searchJob) state.searchJob.cancel();
@@ -584,11 +725,12 @@
     const key = panel.contains(current) ? actionKey(current) : '';
     const rails = Array.from(panel.querySelectorAll('.rail')).map(rail => rail.scrollLeft);
     panel.innerHTML = state.tab === 'home' ? catalogShelves() : state.tab === 'shows' ? tvCatalog() :
-      categoryGrid(state.tab === 'series' ? 'shows' : state.tab);
+      categoryGrid(browseViews[state.tab]);
     Array.from(panel.querySelectorAll('.rail')).forEach((rail, index) => { rail.scrollLeft = rails[index] || 0; });
     wireImages(panel);
     if (state.tab === 'home') updateFeatured();
-    if (key) focus(Array.from(panel.querySelectorAll('[data-action]')).find(node => actionKey(node) === key), false);
+    if (key) focus(Array.from(panel.querySelectorAll('[data-action]:not(:disabled)')).find(node => actionKey(node) === key) ||
+      panel.querySelector('.card, [data-action]:not(:disabled)'), false);
   }
 
   function loadLibraries() {
@@ -709,6 +851,7 @@
     else if (tab === 'addons') focus(document.getElementById('addon-input'), false);
     if (tab === 'search' && state.results.length === 0) scheduleSearch(state.query, true);
     if (tab === 'shows') loadChannels();
+    if (browseViews[tab]) loadBrowse(browseViews[tab]);
   }
   function openModal(kind, item, fromHistory) {
     clearTimeout(featured.timer);
@@ -761,7 +904,8 @@
   }
   function actionKey(element) {
     if (!element || !element.dataset.action) return '';
-    return [element.dataset.action, element.dataset.id, element.dataset.tab, element.dataset.filter, element.dataset.mode, element.dataset.country].join('|');
+    return ['action', 'id', 'tab', 'filter', 'mode', 'country', 'genre', 'sort', 'audio', 'step', 'position']
+      .map(key => element.dataset[key]).join('|');
   }
   function closeButton() {
     return '<button class="action close" data-action="close" aria-label="Close">Close</button>';
@@ -780,7 +924,7 @@
       art(item, true) + '<div class="detail-copy"><div class="dialog-head">' +
       '<div><p class="kicker">' + esc(catalog.sectionNames[item.category]) + '</p><h2 id="dialog-title">' + esc(item.title) + '</h2></div>' + closeButton() + '</div>' +
       metaLine(item, true) + (item.description ? '<p>' + esc(item.description) + '</p>' : '') +
-      '<p class="source-label">Source · ' + esc(item.provider) +
+      '<p class="source-label">Source · ' + esc(item.provider) + (item.kind === 'live' ? ' · ' + esc(tv.audioLabel(item)) : '') +
       (item.credit ? ' · ' + (https(item.license) ? link(esc(item.credit), item.license, 'license') : esc(item.credit)) : '') + '</p>' +
       '<div class="actions">' + playButton(item) + action(saved ? 'Remove from My List' : 'Add to My List', 'save', '', item) +
       (item.addon && item.episodeInfo && installedAddon(item) ? action('More episodes', 'episodes', '', item) : '') +
@@ -872,11 +1016,15 @@
       '<div class="actions player-tools">' + action('Play', 'toggle-play', ' primary') +
       (item.kind === 'live' ? '' : action('−10 sec', 'rewind') + action('+10 sec', 'forward')) +
       action('Full screen', 'fullscreen') + (nextEpisode ? action('Next episode', 'next-episode', '', item) : '') +
-      '<button class="action" data-action="captions" aria-pressed="false" hidden>English CC</button>' +
+      (item.kind === 'live' ?
+        '<button class="action" data-action="audio" aria-expanded="false" aria-controls="live-track-choices" hidden>Audio</button>' +
+        '<button class="action" data-action="captions" aria-expanded="false" aria-controls="live-track-choices" hidden>Captions</button>' :
+        '<button class="action" data-action="captions" aria-pressed="false" hidden>English CC</button>') +
       '<button class="action" data-action="quality" aria-expanded="false" aria-controls="quality-choices" hidden>Quality · Auto</button>' +
       '<button class="action" data-action="skip-intro" hidden>Skip intro</button>' +
       '<button class="action" data-action="skip-outro" hidden>Skip outro</button>' +
-      '</div><div class="actions quality-choices" id="quality-choices" hidden></div></div></section>';
+      '</div><div class="actions quality-choices" id="quality-choices" hidden></div>' +
+      '<div class="actions quality-choices" id="live-track-choices" hidden></div></div></section>';
     const frame = document.getElementById('player-frame');
     const player = {
       item, frame, control: null, timer: null, waiting: null, triedYoutube: false, video: null, sourceIndex: 0,
@@ -888,7 +1036,7 @@
     const play = overlay.querySelector('[data-action="toggle-play"]');
     player.chrome = playerControls.mount(overlay.querySelector('.player-shell'), play,
       () => state.player === player && player.playing && !player.scrubbing && document.getElementById('quality-choices').hidden &&
-        !document.getElementById('player-message').textContent);
+        document.getElementById('live-track-choices').hidden && !document.getElementById('player-message').textContent);
     if (androidClient) setExpanded(true);
     focus(play, false);
     if (item.kind === 'archive' || item.kind === 'blender') {
@@ -942,12 +1090,13 @@
     return [item, ...alternate].flatMap((source, index) => {
       const found = index === 0 && fresh && fresh.length ? fresh : source.streams;
       const streams = found && found.length ? found : source.direct ? [{url: source.direct, label: source.format}] : [];
-      return streams.filter(stream => stream && https(stream.url)).map(stream => ({...stream, provider: source.provider}));
+      return streams.filter(stream => stream && https(stream.url)).map(stream => ({...stream, provider: source.provider,
+        languages: stream.languages || source.languages}));
     }).filter(stream => {
       if (seen.has(stream.url)) return false;
       seen.add(stream.url);
       return true;
-    }).sort((a, b) => Number(Boolean(a.native)) - Number(Boolean(b.native)) ||
+    }).sort((a, b) => (item.kind === 'live' ? tv.audioRank(b) - tv.audioRank(a) : 0) || Number(Boolean(a.native)) - Number(Boolean(b.native)) ||
       (a.native ? nativeRank(b) - nativeRank(a) : playback.height(b) - playback.height(a)));
   }
   function nativeCodec(stream) {
@@ -1175,6 +1324,7 @@
   function renderCaptions(player) {
     const video = player.video;
     if (state.player !== player || !video) return;
+    if (player.item.kind === 'live') { renderLiveTracks(player); return; }
     const captionTracks = Array.from(video.textTracks).filter(track => track.kind === 'subtitles' || track.kind === 'captions');
     const isEnglish = track => playback.english(track.lang || track.language || track.name || track.label);
     const track = captionTracks.find(isEnglish);
@@ -1196,9 +1346,78 @@
     button.setAttribute('aria-pressed', String(enabled));
   }
 
+  function renderLiveMenu(button, choices, selected) {
+    const panel = document.getElementById('live-track-choices');
+    if (panel.hidden || panel.dataset.menu !== button.dataset.action) return;
+    const active = panel.contains(document.activeElement) && document.activeElement.dataset.track;
+    const markup = choices.map(choice => '<button class="action" data-action="select-live-track" data-track="' +
+      esc(choice.key) + '" aria-pressed="' + Boolean(selected && choice.key === selected.key) + '">' +
+      esc(choice.label) + '</button>').join('');
+    if (panel.innerHTML !== markup) {
+      panel.innerHTML = markup;
+      if (active) focus(Array.from(panel.querySelectorAll('[data-track]')).find(option => option.dataset.track === active) ||
+        panel.querySelector('button') || button, false);
+    }
+  }
+
+  function renderLiveTracks(player) {
+    if (state.player !== player || !player.video || player.item.kind !== 'live') return;
+    const audio = liveTracks.audio(player.video, player.hls);
+    const selectedAudio = audio.choices.find(option => option.key === player.liveAudio) || audio.choices.find(option => option.english);
+    liveTracks.selectAudio(audio, selectedAudio, player.hls);
+    const audioButton = overlay.querySelector('[data-action="audio"]');
+    audioButton.hidden = audio.choices.length < 2;
+    const currentAudio = selectedAudio || audio.active;
+    audioButton.textContent = 'Audio · ' + (currentAudio ? currentAudio.label : 'Default');
+    renderLiveMenu(audioButton, audio.choices, currentAudio);
+
+    const captions = liveTracks.captions(player.video, player.hls);
+    const selectedCaption = captions.find(option => option.key === player.liveCaption) ||
+      (player.liveCaption === undefined && data.englishCaptions && captions.find(option => option.english)) || captions[0];
+    liveTracks.selectCaption(captions, selectedCaption, player.hls);
+    const ccButton = overlay.querySelector('[data-action="captions"]');
+    ccButton.hidden = captions.length === 1 && !player.captionChecked;
+    ccButton.disabled = captions.length === 1;
+    ccButton.textContent = captions.length === 1 ? 'Captions unavailable' : 'Captions · ' + selectedCaption.label;
+    renderLiveMenu(ccButton, captions, selectedCaption);
+  }
+
+  function closeLiveMenu(restoreFocus) {
+    const panel = document.getElementById('live-track-choices');
+    if (!panel || panel.hidden) return false;
+    const button = overlay.querySelector('[data-action="' + panel.dataset.menu + '"]');
+    panel.hidden = true;
+    button.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) focus(button, false);
+    return true;
+  }
+
+  function toggleLiveMenu(button) {
+    const panel = document.getElementById('live-track-choices');
+    const alreadyOpen = !panel.hidden && panel.dataset.menu === button.dataset.action;
+    closeLiveMenu(false);
+    if (alreadyOpen) return;
+    const quality = document.getElementById('quality-choices');
+    if (!quality.hidden) overlay.querySelector('[data-action="quality"]').click();
+    panel.dataset.menu = button.dataset.action;
+    panel.hidden = false;
+    button.setAttribute('aria-expanded', 'true');
+    renderLiveTracks(state.player);
+    focus(panel.querySelector('[aria-pressed="true"]') || panel.querySelector('button'), false);
+  }
+
   function loadCaptions(player, video, stream) {
-    video.textTracks.addEventListener('addtrack', () => renderCaptions(player));
-    if (player.item.kind === 'live') return;
+    video.textTracks.addEventListener('addtrack', () => {
+      if (player.video === video) renderCaptions(player);
+    });
+    if (player.item.kind === 'live') {
+      if (video.audioTracks) {
+        video.audioTracks.addEventListener('addtrack', () => {
+          if (player.video === video) renderLiveTracks(player);
+        });
+      }
+      return;
+    }
     player.captionChecked = false;
     addons.limited(signal => playback.caption(player.item, stream, subtitleAddons(player.item), signal), 10000).catch(() => '').then(text => {
       if (state.player !== player || player.video !== video) return;
@@ -1283,6 +1502,10 @@
     const hlsStream = activeStream && activeStream.hls || /\.m3u8(?:[?#]|$)/i.test(src);
     player.video = video;
     player.frame.appendChild(video);
+    if (player.item.kind === 'live') {
+      closeLiveMenu(false);
+      renderLiveTracks(player);
+    }
     player.control = {
       toggle: () => video.paused ? video.play().catch(() => playerMessage('Press Play to start the video.')) : video.pause(),
       play: () => video.play().catch(() => playerMessage('Press Play to start the video.')),
@@ -1293,6 +1516,10 @@
     video.addEventListener('loadedmetadata', () => {
       if (state.player !== player || player.video !== video) return;
       if (player.item.kind !== 'live') player.control.seek(player.resumeAt ?? resumePoint(player.item));
+      else {
+        player.captionChecked = true;
+        renderLiveTracks(player);
+      }
       player.resumeAt = null;
       syncTimeline(player);
       const signal = player.controller && player.controller.signal || undefined;
@@ -1370,10 +1597,12 @@
       loadHls().then(Hls => {
         if (state.player !== player || player.video !== video) return;
         if (!Hls.isSupported()) { tryNative(); return; }
-        const hls = new Hls();
+        const hls = new Hls(player.item.kind === 'live' ? liveTracks.hlsConfig : undefined);
         player.hls = hls;
         hls.on(Hls.Events.ERROR, (_, event) => { if (event.fatal && player.hls === hls) tryNative(); });
-        hls.on(Hls.Events.MANIFEST_PARSED, () => renderQuality(player));
+        hls.on(Hls.Events.MANIFEST_PARSED, () => { renderQuality(player); renderLiveTracks(player); });
+        hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => renderLiveTracks(player));
+        hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, () => renderLiveTracks(player));
         hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, () => renderCaptions(player));
         hls.attachMedia(video);
         hls.loadSource(src);
@@ -1551,7 +1780,7 @@
         Math.min(origin.bottom, rect.bottom) - Math.max(origin.top, rect.top);
       const lateral = Math.abs(vertical ? to.x - from.x : to.y - from.y);
       if (!vertical && overlap < Math.min(origin.height, rect.height) * .24) return;
-      const rail = element.closest('.rail');
+      const rail = element.closest('.rail, .genre-rail');
       if (vertical && rail) {
         const railRect = rail.getBoundingClientRect();
         if (rect.right < railRect.left || rect.left > railRect.right) return;
@@ -1578,7 +1807,18 @@
     const next = (key === 'delete' ? input.value.slice(0, -1) : input.value + (key === 'space' ? ' ' : key)).slice(0, input.maxLength);
     input.value = next;
     if (state.tab === 'addons') state.addonInput = next;
-    else scheduleSearch(next, false);
+    else setTitleQuery(next, false);
+  }
+  function setTitleQuery(value, now) {
+    const view = browseViews[state.tab];
+    if (!view) { scheduleSearch(value, now); return; }
+    if (view.query !== value) {
+      view.query = value;
+      resetBrowse(view, now ? 0 : 500);
+    } else if (now && !view.loaded) {
+      clearTimeout(view.timer);
+      loadBrowse(view);
+    }
   }
   function toggleSave(item) {
     const exists = data.saved.some(existing => existing.id === item.id);
@@ -1620,6 +1860,7 @@
   }
 
   function goBack() {
+    if (state.player && closeLiveMenu(true)) { revealControls(); return true; }
     const quality = state.player && document.getElementById('quality-choices');
     if (quality && !quality.hidden) {
       overlay.querySelector('[data-action="quality"]').click();
@@ -1691,7 +1932,7 @@
       } else if (key === 'Enter' && !repeat) {
         if (range && state.player && state.player.control) state.player.control.toggle();
         else if (input && active.id === 'addon-input') addSource();
-        else if (input) scheduleSearch(active.value, true);
+        else if (input) setTitleQuery(active.value, true);
         else if (active && (active.tagName === 'BUTTON' || active.tagName === 'A')) active.click();
         else focus(browse.querySelector('.hero .primary') || navbar.querySelector('[aria-current]'));
       }
@@ -1745,20 +1986,62 @@
       case 'countries': openModal('countries'); break;
       case 'select-country':
         data.country = button.dataset.country;
+        state.tvPage = 0;
         persist();
         state.refreshOnClose = true;
         closeModal(false);
         loadChannels();
         break;
       case 'tv-mode':
+        if (state.tvMode !== button.dataset.mode) state.tvPage = 0;
         state.tvMode = button.dataset.mode;
         refreshCatalog();
         loadChannels();
         break;
+      case 'tv-audio':
+        data.tvEnglishOnly = button.dataset.audio === 'only';
+        state.tvPage = 0;
+        persist();
+        refreshCatalog();
+        break;
+      case 'tv-page':
+        state.tvPage += Number(button.dataset.step);
+        refreshCatalog();
+        focusPage('tv-page', Number(button.dataset.step));
+        break;
       case 'filter':
         state.filter = button.dataset.filter;
+        state.searchPage = 0;
         renderResults();
         focus(browse.querySelector('[data-filter="' + state.filter + '"]'), false);
+        break;
+      case 'catalog-genre': {
+        const genre = button.dataset.genre;
+        browse.querySelectorAll('[data-genre]').forEach(option => option.setAttribute('aria-pressed', String(option === button)));
+        const view = browseViews[state.tab];
+        if (view && view.genre !== genre) {
+          view.genre = genre;
+          resetBrowse(view, 0);
+        } else if (!view) {
+          state.searchGenre = genre;
+          state.searchPage = 0;
+          renderResults();
+        }
+        break;
+      }
+      case 'catalog-sort': {
+        const view = browseViews[state.tab];
+        view.sort = button.dataset.sort;
+        view.page = 0;
+        browse.querySelectorAll('[data-sort]').forEach(option => option.setAttribute('aria-pressed', String(option === button)));
+        refreshCatalog();
+        break;
+      }
+      case 'catalog-page': turnCatalogPage(Number(button.dataset.step)); break;
+      case 'search-page':
+        state.searchPage += Number(button.dataset.step);
+        renderResults();
+        focusPage('search-page', Number(button.dataset.step));
         break;
       case 'toggle-play':
         if (state.player && state.player.control) state.player.control.toggle();
@@ -1769,12 +2052,24 @@
         break;
       case 'captions':
         if (state.player && state.player.video) {
-          data.englishCaptions = !data.englishCaptions;
-          persist();
-          renderCaptions(state.player);
+          if (state.player.item.kind === 'live') toggleLiveMenu(button);
+          else {
+            data.englishCaptions = !data.englishCaptions;
+            persist();
+            renderCaptions(state.player);
+          }
         }
         break;
+      case 'audio': toggleLiveMenu(button); break;
+      case 'select-live-track': {
+        const menu = document.getElementById('live-track-choices').dataset.menu;
+        state.player[menu === 'audio' ? 'liveAudio' : 'liveCaption'] = button.dataset.track;
+        closeLiveMenu(true);
+        renderLiveTracks(state.player);
+        break;
+      }
       case 'quality': {
+        closeLiveMenu(false);
         const panel = document.getElementById('quality-choices');
         panel.hidden = !panel.hidden;
         button.setAttribute('aria-expanded', String(!panel.hidden));
@@ -1798,7 +2093,7 @@
     if (state.player) revealControls();
   });
   browse.addEventListener('input', event => {
-    if (event.target.id === 'search-input') scheduleSearch(event.target.value, false);
+    if (event.target.id === 'search-input') setTitleQuery(event.target.value, false);
     else if (event.target.id === 'addon-input') state.addonInput = event.target.value;
   });
   browse.addEventListener('submit', event => {
@@ -1809,7 +2104,7 @@
     }
     if (event.target.id !== 'search-form') return;
     event.preventDefault();
-    scheduleSearch(document.getElementById('search-input').value, true);
+    setTitleQuery(document.getElementById('search-input').value, true);
   });
   overlay.addEventListener('pointerdown', event => {
     const player = state.player;
@@ -1897,6 +2192,8 @@
   history.replaceState({zukiboxTab: state.tab}, '', location.href);
   if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
   render();
+  if (browseViews[state.tab]) loadBrowse(browseViews[state.tab]);
+  else if (state.tab === 'search') scheduleSearch(state.query, true);
   loadFeatured();
   loadLibraries();
   reloadAddons();
