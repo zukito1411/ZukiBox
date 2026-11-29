@@ -56,7 +56,7 @@
   let nativeRequest;
   let nativeMetadata;
   let lastFocus;
-  let providerReturnFocus;
+  let providerSelection;
 
   function load() {
     try {
@@ -986,7 +986,7 @@
     if (!item.vidsrc) { openModal('player', item); return; }
     const path = androidClient && vidsrc.playerPath(item);
     if (path) {
-      providerReturnFocus = focusAnchor();
+      providerSelection = {item, focus: focusAnchor()};
       location.assign(path);
     }
   }
@@ -1082,8 +1082,37 @@
         if (state.player === player) playerMessage(error.message || 'This add-on could not be reached.');
       });
     } else if (player.streams.length) openStream(player, 0);
+    else if (item.vidsrc) recoverProviderPlayback(player);
     else openYoutube(player);
   }
+
+  function recoverProviderPlayback(player) {
+    const {item} = player;
+    const key = item.vidsrc.id;
+    const picked = item.episodeInfo;
+    const lookup = {
+      addon: {key, type: picked ? 'series' : 'movie'},
+      episodeInfo: picked && {...picked, id: key + ':' + picked.season + ':' + picked.number}
+    };
+    playerMessage('VidSrc refused the embed. Checking for another stream…');
+    builtInAddons.then(() => {
+      if (state.player !== player) return [];
+      return Promise.all(enabledAddons().map(addon => addons.refreshStreams(addon, lookup)
+        .then(streams => ({streams, provider: addon.name, imdbId: key, episodeInfo: picked}))
+        .catch(() => null)));
+    }).then(sources => {
+      if (state.player !== player) return;
+      player.streams = comparableStreams({...item, alternates: sources.filter(Boolean)});
+      if (player.streams.length) openStream(player, 0);
+      else {
+        playerMessage('VidSrc refused the embed. No other stream is available for this title.');
+        if (document.activeElement === overlay.querySelector('[data-action="toggle-play"]')) {
+          focus(overlay.querySelector('[data-action="close"]'), false);
+        }
+      }
+    });
+  }
+
   function comparableStreams(item, fresh) {
     const alternate = (item.alternates || []).filter(source => {
       if (item.kind === 'live') return source.kind === 'live';
@@ -2003,9 +2032,11 @@
     back: goBack,
     wake: revealControls,
     restoreFocus: () => restoreFocus(lastFocus),
-    providerClosed() {
-      restoreFocus(providerReturnFocus || lastFocus);
-      providerReturnFocus = null;
+    providerClosed(embedRejected) {
+      const selection = providerSelection;
+      providerSelection = null;
+      restoreFocus(selection && selection.focus || lastFocus);
+      if (embedRejected && selection) openModal('player', selection.item);
     },
     takeNativeRequest() {
       const request = nativeRequest;

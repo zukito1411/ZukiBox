@@ -37,6 +37,7 @@ public final class MainActivity extends Activity {
     private static final String ASSET_HOST = "appassets.androidplatform.net";
     private static final String HOME = "https://" + ASSET_HOST + "/index.html";
     private static final String PLAYER_HOST = "player.zukibox.invalid";
+    private static final String PROVIDER_HOST = "vidsrc.sh";
     private static final Pattern PLAYER_ROUTE =
             Pattern.compile("/player/(movie/tt[0-9]{7,12}|tv/tt[0-9]{7,12}/[1-9][0-9]{0,4}/[1-9][0-9]{0,4})");
 
@@ -199,6 +200,7 @@ public final class MainActivity extends Activity {
         providerWeb = new WebView(this);
         providerWeb.setBackgroundColor(Color.BLACK);
         WebSettings settings = providerWeb.getSettings();
+        settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);
@@ -216,12 +218,13 @@ public final class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
+                if (handleEmbedRejection(view, request)) return true;
                 if (request.isForMainFrame()) {
                     if (view == providerWeb && isPlayer(uri) && "/exit".equals(uri.getEncodedPath())
                             && uri.getQuery() == null && uri.getFragment() == null) view.post(new Runnable() {
                         @Override
                         public void run() {
-                            if (view == providerWeb) closeProviderPlayer();
+                            if (view == providerWeb) closeProviderPlayer(false);
                         }
                     });
                     return true;
@@ -237,6 +240,10 @@ public final class MainActivity extends Activity {
                     return missingAsset();
                 }
                 if (isApp(uri)) return missingAsset();
+                if (handleEmbedRejection(view, request)) {
+                    return new WebResourceResponse("text/plain", "UTF-8", 204, "No Content",
+                            Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
+                }
                 if (!isPlayer(uri)) return null;
                 String path = uri.getEncodedPath();
                 if (!"GET".equals(request.getMethod()) || path == null) return missingAsset();
@@ -270,7 +277,23 @@ public final class MainActivity extends Activity {
                 .appendQueryParameter("video", path.substring("/player".length())).build().toString());
     }
 
-    private void closeProviderPlayer() {
+    private boolean handleEmbedRejection(WebView view, WebResourceRequest request) {
+        Uri uri = request.getUrl();
+        if (request.isForMainFrame() || !"GET".equals(request.getMethod()) || !"https".equals(uri.getScheme())
+                || !PROVIDER_HOST.equals(uri.getHost()) || uri.getUserInfo() != null
+                || (uri.getPort() != -1 && uri.getPort() != 443) || !"/sandbox.php".equals(uri.getEncodedPath())) {
+            return false;
+        }
+        view.post(new Runnable() {
+            @Override
+            public void run() {
+                if (view == providerWeb) closeProviderPlayer(true);
+            }
+        });
+        return true;
+    }
+
+    private void closeProviderPlayer(boolean embedRejected) {
         if (providerWeb == null) return;
         closeFullscreenView();
         root.removeView(providerPanel);
@@ -281,7 +304,7 @@ public final class MainActivity extends Activity {
         providerPanel = null;
         web.setVisibility(View.VISIBLE);
         web.requestFocus();
-        evaluate("window.ZukiBoxRemote && window.ZukiBoxRemote.providerClosed()");
+        evaluate("window.ZukiBoxRemote && window.ZukiBoxRemote.providerClosed(" + embedRejected + ")");
         hideSystemBars();
     }
 
@@ -419,7 +442,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if (providerWeb != null) {
-            closeProviderPlayer();
+            closeProviderPlayer(false);
             return;
         }
         if (nativePlayer != null) {
@@ -507,7 +530,7 @@ public final class MainActivity extends Activity {
     protected void onDestroy() {
         ready = false;
         closeNativePlayer();
-        closeProviderPlayer();
+        closeProviderPlayer(false);
         closeFullscreenView();
         root.removeView(web);
         web.destroy();
