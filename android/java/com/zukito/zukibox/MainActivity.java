@@ -4,6 +4,8 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
@@ -44,6 +46,7 @@ public final class MainActivity extends Activity {
     private WebView web;
     private WebView providerWeb;
     private FrameLayout providerPanel;
+    private ProviderPointer providerPointer;
     private NativeVideoPlayer nativePlayer;
     private OfficialCatalogFeeds officialFeeds;
     private View fullscreenView;
@@ -110,7 +113,14 @@ public final class MainActivity extends Activity {
 
         web.setWebChromeClient(playerChrome());
         String country = Locale.getDefault().getCountry();
-        web.loadUrl(HOME + (country.matches("[A-Z]{2}") ? "?deviceCountry=" + country : ""));
+        Uri.Builder home = Uri.parse(HOME).buildUpon();
+        if (country.matches("[A-Z]{2}")) home.appendQueryParameter("deviceCountry", country);
+        int mode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_TYPE_MASK;
+        if (mode == Configuration.UI_MODE_TYPE_TELEVISION
+                || getPackageManager().hasSystemFeature(PackageManager.FEATURE_LEANBACK)) {
+            home.appendQueryParameter("deviceTV", "1");
+        }
+        web.loadUrl(home.build().toString());
         hideSystemBars();
     }
 
@@ -179,6 +189,7 @@ public final class MainActivity extends Activity {
                 }
                 fullscreenView = view;
                 fullscreenCallback = callback;
+                if (providerPointer != null) providerPointer.hide();
                 (providerPanel == null ? web : providerPanel).setVisibility(View.INVISIBLE);
                 root.addView(view, matchParent());
                 view.setFocusableInTouchMode(true);
@@ -261,6 +272,8 @@ public final class MainActivity extends Activity {
         providerPanel.addView(providerWeb, matchParent());
         web.setVisibility(View.INVISIBLE);
         root.addView(providerPanel, matchParent());
+        providerPointer = new ProviderPointer(this);
+        root.addView(providerPointer, matchParent());
         providerWeb.setFocusableInTouchMode(true);
         providerWeb.requestFocus();
         providerWeb.loadUrl(new Uri.Builder().scheme("https").authority(PLAYER_HOST).path("/provider-player.html")
@@ -286,6 +299,9 @@ public final class MainActivity extends Activity {
     private void closeProviderPlayer(boolean embedRejected) {
         if (providerWeb == null) return;
         closeFullscreenView();
+        providerPointer.hide();
+        root.removeView(providerPointer);
+        providerPointer = null;
         root.removeView(providerPanel);
         providerPanel.removeView(providerWeb);
         providerWeb.stopLoading();
@@ -373,33 +389,53 @@ public final class MainActivity extends Activity {
             return true;
         }
         String key = remoteKey(keyCode);
-        if (!ready || fullscreenView != null || nativePlayer != null || key == null || event.isAltPressed() || event.isCtrlPressed()) {
+        if (!ready || nativePlayer != null || key == null || event.isAltPressed() || event.isCtrlPressed()) {
             return super.dispatchKeyEvent(event);
         }
-        if (event.getAction() == KeyEvent.ACTION_DOWN) {
-            String command = "window.ZukiBoxRemote && window.ZukiBoxRemote.key('" + key + "', "
-                    + (event.getRepeatCount() > 0) + ")";
+        boolean pressed = event.getAction() == KeyEvent.ACTION_DOWN;
+        boolean repeat = event.getRepeatCount() > 0;
+        if (fullscreenView != null) {
+            if (providerPointer == null) return super.dispatchKeyEvent(event);
+            if (isPointerKey(key)) {
+                if (pressed) providerPointer.handleKey(fullscreenView, key, repeat);
+                return true;
+            }
+            if (!"Menu".equals(key)) return super.dispatchKeyEvent(event);
+            if (pressed) closeFullscreenView();
+        }
+        if (pressed) {
+            String command = "window.ZukiBoxRemote && window.ZukiBoxRemote.key('" + key + "', " + repeat + ")";
             if (providerWeb == null) evaluate(command);
-            else dispatchProviderKey(command, key);
+            else dispatchProviderKey(command, key, repeat);
         }
         return true;
     }
 
-    private void dispatchProviderKey(String command, String key) {
+    private static boolean isPointerKey(String key) {
+        return key.startsWith("Arrow") || "Enter".equals(key) || "Captions".equals(key);
+    }
+
+    private void dispatchProviderKey(String command, String key, boolean repeat) {
         WebView current = providerWeb;
-        if (!key.startsWith("Arrow") && !"Enter".equals(key)) {
+        boolean canStart = "Enter".equals(key) || "MediaPlay".equals(key) || "MediaPlayPause".equals(key);
+        boolean menu = "Menu".equals(key);
+        if (!isPointerKey(key) && !canStart && !menu) {
             current.evaluateJavascript(command, null);
             return;
         }
         current.evaluateJavascript(command, new ValueCallback<String>() {
             @Override
             public void onReceiveValue(String handled) {
-                if (current != providerWeb || fullscreenView != null || !"false".equals(handled)) return;
-                int code = "Enter".equals(key) ? KeyEvent.KEYCODE_ENTER : KeyEvent.KEYCODE_TAB;
-                int modifiers = "ArrowUp".equals(key) || "ArrowLeft".equals(key) ? KeyEvent.META_SHIFT_ON : 0;
-                long time = android.os.SystemClock.uptimeMillis();
-                current.dispatchKeyEvent(new KeyEvent(time, time, KeyEvent.ACTION_DOWN, code, 0, modifiers));
-                current.dispatchKeyEvent(new KeyEvent(time, time, KeyEvent.ACTION_UP, code, 0, modifiers));
+                if (current != providerWeb || fullscreenView != null) return;
+                if (menu) {
+                    providerPointer.hide();
+                } else if (canStart && "\"source-play\"".equals(handled)) {
+                    providerPointer.pressPlay(current);
+                } else if ("\"show-source-pointer\"".equals(handled)) {
+                    providerPointer.reveal(current);
+                } else if ("\"source-pointer\"".equals(handled)) {
+                    providerPointer.handleKey(current, key, repeat);
+                }
             }
         });
     }
@@ -413,6 +449,7 @@ public final class MainActivity extends Activity {
             case KeyEvent.KEYCODE_DPAD_CENTER:
             case KeyEvent.KEYCODE_ENTER:
             case KeyEvent.KEYCODE_NUMPAD_ENTER:
+            case KeyEvent.KEYCODE_BUTTON_SELECT:
             case KeyEvent.KEYCODE_BUTTON_A: return "Enter";
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: return "MediaPlayPause";
             case KeyEvent.KEYCODE_MEDIA_PLAY: return "MediaPlay";
@@ -458,6 +495,7 @@ public final class MainActivity extends Activity {
 
     private void closeFullscreenView() {
         if (fullscreenView == null) return;
+        if (providerPointer != null) providerPointer.hide();
         root.removeView(fullscreenView);
         fullscreenView = null;
         WebChromeClient.CustomViewCallback callback = fullscreenCallback;
@@ -479,6 +517,7 @@ public final class MainActivity extends Activity {
         evaluate("window.ZukiBoxRemote && window.ZukiBoxRemote.pause()");
         web.onPause();
         if (providerWeb != null) {
+            providerPointer.hide();
             providerWeb.evaluateJavascript("window.ZukiBoxRemote && window.ZukiBoxRemote.pause()", null);
             providerWeb.onPause();
         }

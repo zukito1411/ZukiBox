@@ -11,6 +11,7 @@
   const sources = window.ZukiBoxSources;
   const playerControls = window.ZukiBoxPlayerControls;
   const androidClient = location.hostname === 'appassets.androidplatform.net';
+  const tvClient = androidClient && new URLSearchParams(location.search).get('deviceTV') === '1';
   if (androidClient) vidsrc.warmup();
   const browse = document.getElementById('browse');
   const overlay = document.getElementById('overlay');
@@ -516,11 +517,13 @@
     return (alphabet + '0123456789' + (url ? ':/.-_?&=%+~@#' : '')).split('').map(key =>
       '<button type="button" data-action="key" data-key="' + esc(key) + '">' + esc(key) + '</button>').join('') +
       (url ? '<button class="wide" type="button" data-action="shift">Shift</button>' : '<button class="wide" type="button" data-action="key" data-key="space">Space</button>') +
-      '<button class="wide" type="button" data-action="key" data-key="delete">Delete</button>';
+      '<button class="wide" type="button" data-action="key" data-key="delete">Delete</button>' +
+      (url ? '' : '<button class="wide" type="submit" form="search-form">Search</button>');
   }
   function searchFields(query, placeholder, genre) {
     return '<form id="search-form" class="search-box" role="search"><input id="search-input" type="search" maxlength="120" aria-label="Search titles" placeholder="' +
-      esc(placeholder) + '" value="' + esc(query) + '" autocomplete="off">' +
+      esc(placeholder) + '" value="' + esc(query) + '" autocomplete="off" aria-controls="keyboard"' +
+      (tvClient ? ' inputmode="none"' : '') + '>' +
       '<button id="keyboard-toggle" class="action" type="button" data-action="keyboard" aria-controls="keyboard" aria-pressed="' + state.keyboard + '">TV keyboard</button>' +
       '<button type="submit" class="action primary">Search</button></form>' +
       '<div class="filters genre-rail" role="group" aria-label="Filter by genre">' +
@@ -1886,7 +1889,7 @@
     if (direction === 'down' && navbar.contains(active) && !state.modal) {
       const navBottom = navbar.getBoundingClientRect().bottom;
       if (active.getBoundingClientRect().bottom > navBottom - 30 || window.innerWidth > 760) {
-        focus(browse.querySelector('#keyboard-toggle, .hero .primary, .card, .action'));
+        focus(browse.querySelector('#search-input, #keyboard-toggle, .hero .primary, .card, .action'));
         return;
       }
     }
@@ -1919,14 +1922,14 @@
     if (best) focus(best);
   }
 
-  function toggleKeyboard() {
-    state.keyboard = !state.keyboard;
+  function setKeyboard(open, returnFocus) {
     const keys = document.getElementById('keyboard');
     const toggle = document.getElementById('keyboard-toggle');
     if (!keys) return;
-    keys.hidden = !state.keyboard;
-    toggle.setAttribute('aria-pressed', String(state.keyboard));
-    focus(state.keyboard ? keys.querySelector('button') : toggle);
+    state.keyboard = open;
+    keys.hidden = !open;
+    toggle.setAttribute('aria-pressed', String(open));
+    focus(open ? keys.querySelector('button') : returnFocus || toggle);
   }
   function typeKey(key) {
     const input = document.getElementById(state.tab === 'addons' ? 'addon-input' : 'search-input');
@@ -1987,6 +1990,11 @@
   }
 
   function goBack() {
+    const keyboard = document.getElementById('keyboard');
+    if (!state.modal && keyboard && !keyboard.hidden) {
+      setKeyboard(false);
+      return true;
+    }
     if (state.player && closeSubtitleTiming(true)) { revealControls(); return true; }
     if (state.player && closeLiveMenu(true)) { revealControls(); return true; }
     const quality = state.player && document.getElementById('quality-choices');
@@ -2067,7 +2075,7 @@
       } else if (key === 'Enter' && !repeat) {
         if (range && state.player && state.player.control) state.player.control.toggle();
         else if (input && active.id === 'addon-input') addSource();
-        else if (input) setTitleQuery(active.value, true);
+        else if (input && active.id === 'search-input') setKeyboard(true);
         else if (active && (active.tagName === 'BUTTON' || active.tagName === 'A')) active.click();
         else restoreFocus(lastFocus);
       }
@@ -2085,6 +2093,10 @@
     if (image.tagName === 'IMG' && image.parentElement && image.parentElement.matches('.card-art, .detail-art')) image.parentElement.classList.add('has-image');
   }, true);
   document.addEventListener('click', event => {
+    if (tvClient && event.target.id === 'search-input') {
+      setKeyboard(true);
+      return;
+    }
     const button = event.target.closest('[data-action]');
     if (!button) {
       if (event.target === overlay) closeModal(false);
@@ -2110,7 +2122,7 @@
       case 'save': if (item) toggleSave(item); break;
       case 'close': closeModal(false); break;
       case 'help': openModal('help'); break;
-      case 'keyboard': toggleKeyboard(); break;
+      case 'keyboard': setKeyboard(!state.keyboard); break;
       case 'key': typeKey(button.dataset.key); break;
       case 'shift':
         state.keyboardUppercase = !state.keyboardUppercase;
@@ -2257,6 +2269,7 @@
     }
     if (event.target.id !== 'search-form') return;
     event.preventDefault();
+    if (state.keyboard) setKeyboard(false, event.target.querySelector('button[type="submit"]'));
     setTitleQuery(document.getElementById('search-input').value, true);
   });
   overlay.addEventListener('pointerdown', event => {
@@ -2307,7 +2320,10 @@
     } else if (key === 'Escape' || key === 'Backspace' && !input || key === 'BrowserBack' || key === 'GoBack' || code === 461 || code === 10009) {
       if (goBack()) event.preventDefault();
     } else if (select) {
-      if (range && state.player && state.player.control) {
+      if (tvClient && active && active.id === 'search-input') {
+        event.preventDefault();
+        if (!event.repeat) setKeyboard(true);
+      } else if (range && state.player && state.player.control) {
         event.preventDefault();
         if (!event.repeat) state.player.control.toggle();
       } else if (!input && active && (active.tagName === 'BUTTON' || active.tagName === 'A')) {

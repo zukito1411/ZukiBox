@@ -7,11 +7,14 @@
   const get = id => document.getElementById(id);
   const stage = get('stage');
   const frame = get('source');
+  const back = get('back');
+  const startPlay = get('start-play');
   const play = get('play');
   const source = get('source-controls');
   const retry = get('retry');
   const seek = get('seek');
   const {mount, time} = window.ZukiBoxPlayerControls;
+  let frameReady = false;
   let connected = false;
   let playing = false;
   let started = false;
@@ -48,9 +51,14 @@
   function useSourceControls() {
     if (!video || usingSourceControls) return;
     usingSourceControls = true;
+    scrubbing = false;
     const focusedInSource = document.activeElement === frame;
     controls.hide(focusedInSource);
     if (!focusedInSource) frame.focus({preventScroll: true});
+  }
+
+  function wakeControls() {
+    return !usingSourceControls && controls.show();
   }
 
   function showControls() {
@@ -58,7 +66,7 @@
     usingSourceControls = false;
     controls.show();
     if (returningFromSource || document.activeElement === frame || document.activeElement === stage) {
-      (connected ? play : source).focus();
+      (connected ? play : startPlay).focus();
     }
   }
 
@@ -73,16 +81,32 @@
 
   function start() {
     if (!video) return;
-    connected = playing = started = scrubbing = false;
+    frameReady = connected = playing = started = scrubbing = false;
     position = duration = 0;
     play.hidden = retry.hidden = true;
-    get('status').textContent = 'Loading stream. Open Source controls if playback needs a press of OK.';
+    startPlay.hidden = false;
+    get('status').textContent = 'Loading source…';
     syncTimeline();
     showControls();
-    source.focus();
+    startPlay.focus();
     waitForPlayback();
     frame.src = origin + '/embed' + route + '?autoplay=1&ds_lang=en%2Ceng';
   }
+
+  function pressSourcePlay() {
+    if (!frameReady) return true;
+    useSourceControls();
+    waitForPlayback();
+    return 'source-play';
+  }
+
+  frame.addEventListener('load', () => {
+    if (!frame.hasAttribute('src') || connected) return;
+    frameReady = true;
+    clearTimeout(startup);
+    retry.hidden = true;
+    get('status').textContent = 'Press OK or tap Play.';
+  });
 
   window.addEventListener('message', event => {
     if (!video || event.origin !== origin || event.source !== frame.contentWindow) return;
@@ -98,6 +122,8 @@
     if (status !== 'seeked') playing = status === 'playing';
     const justStarted = playing && !started;
     started = started || playing;
+    const focusedStart = document.activeElement === startPlay;
+    startPlay.hidden = true;
     play.hidden = false;
     if (started) {
       clearTimeout(startup);
@@ -109,7 +135,10 @@
     if (Number.isFinite(progress) && progress >= 0) position = progress;
     syncTimeline();
     if (justStarted) useSourceControls();
-    else if (!usingSourceControls && (first || wasPlaying !== playing)) controls.show();
+    else if (!usingSourceControls && (first || wasPlaying !== playing)) {
+      controls.show();
+      if (focusedStart) play.focus();
+    }
   });
 
   window.addEventListener('blur', () => {
@@ -119,8 +148,9 @@
     }, 0);
   });
 
-  get('back').onclick = () => location.assign('/exit');
+  back.onclick = () => location.assign('/exit');
   retry.onclick = start;
+  startPlay.onclick = useSourceControls;
   source.onclick = () => {
     if (!video) return;
     useSourceControls();
@@ -129,45 +159,67 @@
   play.onclick = () => send(playing ? 'pause' : 'play');
   get('rewind').onclick = () => seekTo(position - 10);
   get('forward').onclick = () => seekTo(position + 10);
-  seek.onpointerdown = () => { scrubbing = true; controls.show(); };
+  seek.onpointerdown = () => { scrubbing = true; wakeControls(); };
   seek.oninput = () => { if (scrubbing) syncTimeline(); };
-  seek.onchange = () => { scrubbing = false; seekTo(Number(seek.value)); controls.show(); };
+  seek.onchange = () => { scrubbing = false; seekTo(Number(seek.value)); wakeControls(); };
   window.addEventListener('pointerup', () => {
-    if (scrubbing) { scrubbing = false; seekTo(Number(seek.value)); controls.show(); }
+    if (scrubbing) { scrubbing = false; seekTo(Number(seek.value)); wakeControls(); }
   });
-  window.addEventListener('pointercancel', () => { scrubbing = false; syncTimeline(); controls.show(); });
-  stage.addEventListener('pointermove', () => { if (!usingSourceControls) controls.show(); });
-  stage.addEventListener('pointerdown', () => { if (!usingSourceControls) controls.show(); });
+  window.addEventListener('pointercancel', () => {
+    if (!scrubbing) return;
+    scrubbing = false;
+    syncTimeline();
+    wakeControls();
+  });
+  stage.addEventListener('pointermove', wakeControls);
+  stage.addEventListener('pointerdown', wakeControls);
 
   function key(key, repeat) {
     if (key === 'Menu' || key === 'ContextMenu') { showControls(); return true; }
-    if (usingSourceControls && (key.startsWith('Arrow') || key === 'Enter')) return false;
-    const hidden = !usingSourceControls && controls.show();
+    if (key === 'Enter' && repeat) return true;
+    const navigation = key.startsWith('Arrow') || key === 'Enter';
+    if (navigation && (usingSourceControls || started && stage.classList.contains('controls-hidden'))) {
+      useSourceControls();
+      return 'source-pointer';
+    }
+    const hidden = wakeControls();
     const active = document.activeElement;
     const direction = key === 'ArrowRight' ? 1 : key === 'ArrowLeft' ? -1 : 0;
-    if (key.startsWith('Arrow') || key === 'Enter') {
+    if (navigation) {
       if (hidden) return true;
       const row = Array.from(stage.querySelectorAll('.player-tools button:not([hidden])'));
-      if (key === 'Enter' && !repeat) {
+      let middle = startPlay.hidden ? null : startPlay;
+      if (!middle && !get('timeline').hidden) middle = seek;
+      if (key === 'Enter') {
+        if (active === startPlay) return pressSourcePlay();
+        if (active === source) {
+          source.click();
+          return 'show-source-pointer';
+        }
         if (active === seek) play.click();
         else if (active.tagName === 'BUTTON') active.click();
       } else if (key === 'ArrowUp') {
-        (row.includes(active) && !get('timeline').hidden ? seek : get('back')).focus();
+        (row.includes(active) && middle || back).focus();
       } else if (key === 'ArrowDown') {
-        (active === get('back') && !get('timeline').hidden ? seek : row[0] || get('back')).focus();
+        (active === back && middle || row[0] || back).focus();
       } else if (direction) {
         if (active === seek) seekTo(position + direction * 10);
         else if (row.includes(active)) (row[row.indexOf(active) + direction] || active).focus();
       }
-    } else if (key === 'MediaPlayPause' && !repeat) {
-      if (connected) play.click(); else source.click();
+    } else if (key === 'MediaPlayPause') {
+      if (repeat) return true;
+      if (!connected) return pressSourcePlay();
+      play.click();
     } else if (key === 'MediaPlay') {
-      if (connected) send('play'); else source.click();
+      if (!connected) return repeat ? true : pressSourcePlay();
+      send('play');
     } else if (key === 'MediaPause') send('pause');
     else if (key === 'MediaFastForward') seekTo(position + 10);
     else if (key === 'MediaRewind') seekTo(position - 10);
-    else if (key === 'Captions' && !repeat) source.click();
-    else return false;
+    else if (key === 'Captions' && video && !repeat) {
+      source.click();
+      return 'show-source-pointer';
+    } else return false;
     return true;
   }
 
@@ -175,13 +227,13 @@
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' || event.key === 'BrowserBack') {
       event.preventDefault();
-      get('back').click();
+      back.click();
     } else if (key(event.key, event.repeat)) event.preventDefault();
   });
   if (video) start();
   else {
     source.hidden = true;
     get('status').textContent = 'This stream could not be opened.';
-    get('back').focus();
+    back.focus();
   }
 })();
