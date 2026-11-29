@@ -14,6 +14,8 @@ vault_tag="zukibox-private-signing-vault-v1"
 vault_file="ZukiBox-private-signing-vault-v1.tar.gz"
 version="1.0.$GITHUB_RUN_NUMBER"
 tag="android-v$version"
+tv_asset="Zukibox-TV-$version.apk"
+mobile_asset="ZukiBox-Mobile($version).apk"
 workspace="$(mktemp -d)"
 trap 'rm -rf -- "$workspace"' EXIT
 key="$workspace/keystore"
@@ -22,7 +24,18 @@ alias="zukibox"
 fail() { echo "::error::$*" >&2; exit 1; }
 
 has_asset() {
-  jq -e --arg file "$1" 'any(.assets[]; .name == $file and .size > 0)' >/dev/null
+  jq -e --arg file "$1" 'any(.assets[]; (.name == $file or .label == $file) and .size > 0)' >/dev/null
+}
+
+upload_missing_assets() {
+  local release="$1"
+  shift
+  local asset
+  for asset in "${release_assets[@]}"; do
+    if ! has_asset "${asset##*#}" <<< "$release"; then
+      gh release upload "$tag" "$asset" "$@"
+    fi
+  done
 }
 
 releases="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100")"
@@ -81,16 +94,18 @@ expected="$(keytool -exportcert -keystore "$key" -alias "$alias" -storepass:env 
 jq -e --arg cert "$expected" 'all(.[]; (.body // "") | split("\n") | index("Signer SHA-256: " + $cert) != null)' \
   <<< "$published" >/dev/null || fail "The signing certificate differs from an existing ZukiBox release."
 
-apks=()
-for name in ZukiBox ZukiBox-Mobile; do
-  apk="build/android/$name.apk"
+apks=("build/android/$tv_asset" "build/android/$mobile_asset")
+unsigned=("build/android/ZukiBox-unsigned.apk" "build/android/ZukiBox-Mobile-unsigned.apk")
+release_assets=()
+for i in "${!apks[@]}"; do
+  apk="${apks[$i]}"
   "$apksigner" sign --ks "$key" --ks-key-alias "$alias" \
     --ks-pass env:ZUKIBOX_STORE_PASSWORD --key-pass env:ZUKIBOX_KEY_PASSWORD \
-    --out "$apk" "build/android/$name-unsigned.apk"
+    --out "$apk" "${unsigned[$i]}"
   actual="$("$apksigner" verify --print-certs "$apk" | awk '/Signer #1 certificate SHA-256 digest:/ { print $NF }')"
-  [[ "$actual" == "$expected" ]] || fail "APK signature verification failed for $name."
+  [[ "$actual" == "$expected" ]] || fail "APK signature verification failed for ${apk##*/}."
   "$sdk/build-tools/36.0.0/zipalign" -c 4 "$apk"
-  apks+=("$apk")
+  release_assets+=("$apk#${apk##*/}")
 done
 
 if [[ "$new_vault" == true ]]; then
@@ -111,15 +126,11 @@ existing="$(jq -c --arg tag "$tag" '.[] | select(.tag_name == $tag)' <<< "$publi
 if [[ -n "$existing" ]]; then
   jq -e --arg sha "$GITHUB_SHA" '(.body // "") | split("\n") | index("Commit: " + $sha) != null' <<< "$existing" >/dev/null ||
     fail "The release tag already points to a different commit."
-  for apk in "${apks[@]}"; do
-    if ! has_asset "${apk##*/}" <<< "$existing"; then
-      gh release upload "$tag" "$apk"
-    fi
-  done
+  upload_missing_assets "$existing"
 else
   printf '%s\n' \
-    '- **Android TV and Google TV** Download ZukiBox.apk.' \
-    '- **Android phones** Download ZukiBox-Mobile.apk for portrait.' \
+    "- **Android TV and Google TV** Download $tv_asset." \
+    "- **Android phones** Download $mobile_asset for portrait." \
     '' "Commit: $GITHUB_SHA" "Signer SHA-256: $expected" > "$workspace/release-notes.md"
 
   latest="--latest=false"
@@ -131,10 +142,10 @@ else
   if [[ -n "$existing_draft" ]]; then
     jq -e --arg sha "$GITHUB_SHA" '(.body // "") | split("\n") | index("Commit: " + $sha) != null' <<< "$existing_draft" >/dev/null ||
       fail "The existing release draft belongs to a different commit."
-    gh release upload "$tag" "${apks[@]}" --clobber
+    upload_missing_assets "$existing_draft" --clobber
     gh release edit "$tag" --draft=false "$latest" --notes-file "$workspace/release-notes.md"
   else
-    gh release create "$tag" "${apks[@]}" --target "$GITHUB_SHA" "$latest" \
+    gh release create "$tag" "${release_assets[@]}" --target "$GITHUB_SHA" "$latest" \
       --title "ZukiBox $version" --notes-file "$workspace/release-notes.md"
   fi
 fi

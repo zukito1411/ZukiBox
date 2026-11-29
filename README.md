@@ -2,8 +2,7 @@
 
 ZukiBox is a streaming app for Android TV, Google TV, and Android phones. On TV, use the directional pad, OK, and Back to browse, search with an onscreen keyboard, and control playback. The mobile build opens in portrait and has its own My List and Continue Watching.
 
-- [Download the latest Android TV APK](https://github.com/zukito1411/ZukiBox/releases/latest/download/ZukiBox.apk)
-- [Download the latest mobile APK](https://github.com/zukito1411/ZukiBox/releases/latest/download/ZukiBox-Mobile.apk)
+[Download the TV and mobile APKs from the latest release](https://github.com/zukito1411/ZukiBox/releases/latest)
 
 Home rotates through available popular movies and series with a crossfade between backdrops. Use the arrow buttons to change the featured title or pause the rotation. Rotation waits while the remote focus is on the featured title.
 
@@ -47,8 +46,8 @@ Every push to `main` queues one release containing both signed APKs. Both APKs u
 
 | Build | APK | Android package | Orientation |
 | --- | --- | --- | --- |
-| Android TV and Google TV | ZukiBox.apk | com.zukito.zukibox | Landscape |
-| ZukiBox Mobile | ZukiBox-Mobile.apk | com.zukito.zukibox.mobile | Portrait |
+| Android TV and Google TV | `Zukibox-TV-{version}.apk` | com.zukito.zukibox | Landscape |
+| ZukiBox Mobile | `ZukiBox-Mobile({version}).apk` | com.zukito.zukibox.mobile | Portrait |
 
 The workflow restores ZukiBox’s permanent signing key from a draft release visible to users with repository write access. Keep that draft private and retain it for future updates. The first workflow generates a ZukiBox-specific key unless all four optional Actions secrets are configured beforehand.
 
