@@ -15,12 +15,12 @@
   let connected = false;
   let playing = false;
   let started = false;
-  let sourceFocused = false;
+  let usingSourceControls = false;
   let scrubbing = false;
   let position = 0;
   let duration = 0;
   let startup;
-  const controls = mount(stage, source, () => playing && !sourceFocused && !scrubbing);
+  const controls = mount(stage, source, () => playing && !usingSourceControls && !scrubbing);
 
   function send(action) {
     if (video) frame.contentWindow.postMessage({player: true, action}, origin);
@@ -45,10 +45,19 @@
     syncTimeline();
   }
 
+  function useSourceControls() {
+    if (!video || usingSourceControls) return;
+    usingSourceControls = true;
+    const focusedInSource = document.activeElement === frame;
+    controls.hide(focusedInSource);
+    if (!focusedInSource) frame.focus({preventScroll: true});
+  }
+
   function showControls() {
-    sourceFocused = false;
+    const returningFromSource = usingSourceControls;
+    usingSourceControls = false;
     controls.show();
-    if (document.activeElement === frame || document.activeElement === stage) {
+    if (returningFromSource || document.activeElement === frame || document.activeElement === stage) {
       (connected ? play : source).focus();
     }
   }
@@ -59,10 +68,6 @@
       if (started) return;
       get('status').textContent = 'This stream hasn’t started. Try again or go back to choose another source.';
       retry.hidden = false;
-      if (sourceFocused) {
-        showControls();
-        retry.focus();
-      }
     }, 16000);
   }
 
@@ -103,17 +108,22 @@
     if (Number.isFinite(length) && length > 0) duration = length;
     if (Number.isFinite(progress) && progress >= 0) position = progress;
     syncTimeline();
-    if (justStarted && sourceFocused) showControls();
-    else if (!sourceFocused && (first || wasPlaying !== playing)) controls.show();
+    if (justStarted) useSourceControls();
+    else if (!usingSourceControls && (first || wasPlaying !== playing)) controls.show();
+  });
+
+  window.addEventListener('blur', () => {
+    // A click in the iframe can update activeElement after the outer window blurs.
+    setTimeout(() => {
+      if (document.activeElement === frame) useSourceControls();
+    }, 0);
   });
 
   get('back').onclick = () => location.assign('/exit');
   retry.onclick = start;
   source.onclick = () => {
     if (!video) return;
-    sourceFocused = true;
-    controls.hide();
-    frame.focus();
+    useSourceControls();
     if (!started) waitForPlayback();
   };
   play.onclick = () => send(playing ? 'pause' : 'play');
@@ -126,13 +136,13 @@
     if (scrubbing) { scrubbing = false; seekTo(Number(seek.value)); controls.show(); }
   });
   window.addEventListener('pointercancel', () => { scrubbing = false; syncTimeline(); controls.show(); });
-  stage.addEventListener('pointermove', () => { if (!sourceFocused) controls.show(); });
-  stage.addEventListener('pointerdown', () => { if (!sourceFocused) controls.show(); });
+  stage.addEventListener('pointermove', () => { if (!usingSourceControls) controls.show(); });
+  stage.addEventListener('pointerdown', () => { if (!usingSourceControls) controls.show(); });
 
   function key(key, repeat) {
-    if (key === 'Menu') { showControls(); return true; }
-    if (sourceFocused && (key.startsWith('Arrow') || key === 'Enter')) return false;
-    const hidden = !sourceFocused && controls.show();
+    if (key === 'Menu' || key === 'ContextMenu') { showControls(); return true; }
+    if (usingSourceControls && (key.startsWith('Arrow') || key === 'Enter')) return false;
+    const hidden = !usingSourceControls && controls.show();
     const active = document.activeElement;
     const direction = key === 'ArrowRight' ? 1 : key === 'ArrowLeft' ? -1 : 0;
     if (key.startsWith('Arrow') || key === 'Enter') {
@@ -161,7 +171,7 @@
     return true;
   }
 
-  window.ZukiBoxRemote = {key, pause: () => send('pause'), wake: () => { if (!sourceFocused) controls.show(); }};
+  window.ZukiBoxRemote = {key, pause: () => send('pause')};
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' || event.key === 'BrowserBack') {
       event.preventDefault();

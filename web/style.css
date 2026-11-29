@@ -173,6 +173,9 @@ footer button { padding: .42rem .57rem; }
 .player-message:empty { display: none; }
 .player-message { margin: .58rem 0 0; min-height: 1.45rem; color: #c4d0d2; }
 .provider-page .dialog-head { justify-content: start; }
+.provider-page [data-player-chrome] { pointer-events: none; }
+.provider-page .player-shell:not(.controls-hidden) [data-player-chrome] button,
+.provider-page .player-shell:not(.controls-hidden) [data-player-chrome] input { pointer-events: auto; }
 .help { max-width: 45rem; }
 .help dl { display: grid; grid-template-columns: auto 1fr; gap: .6rem 1.1rem; }
 .help dt { font-weight: 740; }

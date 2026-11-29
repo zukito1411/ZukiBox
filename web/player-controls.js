@@ -8,9 +8,10 @@
     let timer;
     let lastFocus;
 
-    function hide() {
+    function hide(preserveFocus = false) {
+      clearTimeout(timer);
       const active = document.activeElement;
-      if (stage.contains(active) && active !== stage) {
+      if (!preserveFocus && stage.contains(active) && active !== stage) {
         if (chrome.some(element => element.contains(active))) lastFocus = active;
         stage.focus({preventScroll: true});
       }

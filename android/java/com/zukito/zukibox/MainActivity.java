@@ -9,7 +9,6 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.KeyEvent;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -263,15 +262,6 @@ public final class MainActivity extends Activity {
         web.setVisibility(View.INVISIBLE);
         root.addView(providerPanel, matchParent());
         providerWeb.setFocusableInTouchMode(true);
-        providerWeb.setOnTouchListener(new View.OnTouchListener() {
-            @Override
-            public boolean onTouch(View view, MotionEvent event) {
-                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                    ((WebView) view).evaluateJavascript("window.ZukiBoxRemote && window.ZukiBoxRemote.wake()", null);
-                }
-                return false;
-            }
-        });
         providerWeb.requestFocus();
         providerWeb.loadUrl(new Uri.Builder().scheme("https").authority(PLAYER_HOST).path("/provider-player.html")
                 .appendQueryParameter("video", path.substring("/player".length())).build().toString());
