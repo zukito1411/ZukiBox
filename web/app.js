@@ -151,7 +151,7 @@
   }
   function playButton(item) {
     const playIcon = '<span class="play-icon" aria-hidden="true"></span>';
-    if (item.kind === 'collection' || item.vidsrc && item.vidsrc.type === 'tv' && !item.episodeInfo) {
+    if (item.kind === 'collection' || (!item.episodeInfo && (item.gogoanime || item.vidsrc && item.vidsrc.type === 'tv'))) {
       return action('Episodes', 'episodes', ' primary', item);
     }
     return action(playIcon + (item.kind === 'live' ? 'Watch live' : resumable(item) ? 'Resume' : 'Watch now'), 'play', ' primary', item);
@@ -961,7 +961,7 @@
     const imdbId = playback.externalImdb(item);
     const otherSources = alternates.map(source => {
       indexed.set(source.id, imdbId ? {...source, imdbId} : source);
-      const episodes = source.kind === 'collection' || source.addon && source.episodeInfo ||
+      const episodes = source.kind === 'collection' || source.gogoanime || source.addon && source.episodeInfo ||
         source.vidsrc && source.vidsrc.type === 'tv';
       return action(esc(source.provider) + (episodes ? ' episodes' : ''), episodes ? 'episodes' : 'play', '', source);
     }).join('');
@@ -990,33 +990,55 @@
   function showEpisodes(item) {
     const builtIn = item.kind === 'collection' && Array.isArray(item.episodes);
     const indexedSource = androidClient && item.vidsrc;
+    const gogo = androidClient && item.gogoanime;
     const provider = installedAddon(item);
-    if (!provider && !builtIn && !indexedSource) return;
-    overlay.innerHTML = '<section class="dialog help" role="dialog" aria-modal="true" aria-labelledby="dialog-title">' +
+    if (!provider && !builtIn && !indexedSource && !gogo) return;
+    overlay.innerHTML = '<section class="dialog help' + (gogo ? ' gogo-episodes' : '') +
+      '" role="dialog" aria-modal="true" aria-labelledby="dialog-title">' +
       '<div class="dialog-head"><h2 id="dialog-title">' + esc(item.title) + ' episodes</h2>' + closeButton() + '</div>' +
-      '<p class="status" role="status">Loading episodes…</p><div class="episode-list"></div></section>';
+      '<p class="status" role="status">Loading episodes…</p>' + (gogo ?
+        '<div class="filters" data-episode-audio role="group" aria-label="Audio" hidden></div>' +
+        '<div class="filters" data-episode-ranges role="group" aria-label="Episode ranges" hidden></div>' : '') +
+      '<div class="episode-list"></div></section>';
     const status = overlay.querySelector('.status');
     const list = overlay.querySelector('.episode-list');
     focus(overlay.querySelector('[data-action="close"]'), false);
-    const available = builtIn ? Promise.resolve(item.episodes) : indexedSource ? addons.indexedEpisodes(item) : addons.episodes(provider, item);
-    available.then(episodes => {
+    const available = gogo ? addons.limited(signal => gogoanime.episodeList(item, signal), 11000) : builtIn ?
+      Promise.resolve(item.episodes) : indexedSource ? addons.indexedEpisodes(item) : addons.episodes(provider, item);
+    available.then(result => {
       if (!list.isConnected) return;
-      status.textContent = episodes.length ? (builtIn ? '' : 'Select an episode to check its free streams.') :
+      const episodes = gogo ? result.episodes : result;
+      status.textContent = episodes.length ? (builtIn || gogo ? '' : 'Select an episode to check its free streams.') :
         'No episodes available.';
-      list.innerHTML = episodes.map((episode, index) => '<button class="action" data-episode="' + index + '">' +
-        esc([episode.season && 'S' + episode.season, episode.number && 'E' + episode.number, episode.name].filter(Boolean).join(' ') ||
-          'Episode ' + (index + 1)) + '</button>').join('');
+      const perPage = gogo ? 48 : episodes.length || 1;
+      function showPage(page) {
+        const start = page * perPage;
+        list.innerHTML = episodes.slice(start, start + perPage).map((episode, index) => {
+          const label = gogo ? 'Episode ' + episode.number :
+            [episode.season && 'S' + episode.season, episode.number && 'E' + episode.number, episode.name].filter(Boolean).join(' ') ||
+            'Episode ' + (start + index + 1);
+          return '<button class="action" data-episode="' + (start + index) + '">' + esc(label) + '</button>';
+        }).join('');
+      }
+      const selection = gogo ? gogoEpisodeControls(list.parentElement, episodes, perPage, result.audio, showPage) : null;
+      showPage(0);
       list.addEventListener('click', event => {
         const button = event.target.closest('[data-episode]');
         if (!button || list.dataset.checking) return;
         const episode = episodes[Number(button.dataset.episode)];
+        if (!episode) return;
         list.dataset.checking = 'true';
-        status.textContent = builtIn ? 'Loading episode…' : 'Checking free streams…';
-        const playback = builtIn ? Promise.resolve(collectionVideo(item, Number(button.dataset.episode))) :
+        status.textContent = builtIn || gogo ? 'Loading episode…' : 'Checking free streams…';
+        const playback = gogo ? Promise.resolve(gogoanime.watchEpisode(item, episode, selection.audio)) :
+          builtIn ? Promise.resolve(collectionVideo(item, Number(button.dataset.episode))) :
           indexedSource ? vidsrc.watchEpisode(item, episode) : addons.watchEpisode(provider, item, episode);
         playback.then(video => {
           if (!list.isConnected) return;
           indexed.set(video.id, video);
+          if (gogo) {
+            status.textContent = '';
+            focus(button, false);
+          }
           playItem(video);
         }).catch(error => {
           if (list.isConnected) status.textContent = error.message;
@@ -1025,12 +1047,47 @@
     }).catch(error => { if (list.isConnected) status.textContent = error.message || 'Episodes are unavailable.'; });
   }
 
+  function gogoEpisodeControls(picker, episodes, perPage, audio, showPage) {
+    const selection = {audio: audio[0] || 'sub'};
+    if (!episodes.length) return selection;
+    if (audio.length > 1) {
+      const tracks = picker.querySelector('[data-episode-audio]');
+      tracks.hidden = false;
+      tracks.innerHTML = audio.map(track => '<button data-track="' + track + '" aria-pressed="' +
+        (track === selection.audio) + '">' + (track === 'sub' ? 'Subbed' : 'Dubbed') + '</button>').join('');
+      tracks.addEventListener('click', event => {
+        const button = event.target.closest('[data-track]');
+        if (!button) return;
+        selection.audio = button.dataset.track;
+        tracks.querySelectorAll('button').forEach(option => option.setAttribute('aria-pressed', String(option === button)));
+      });
+    }
+    if (episodes.length > perPage) {
+      const ranges = picker.querySelector('[data-episode-ranges]');
+      ranges.hidden = false;
+      ranges.innerHTML = Array.from({length: Math.ceil(episodes.length / perPage)}, (_, page) => {
+        const first = episodes[page * perPage].number;
+        const last = episodes[Math.min((page + 1) * perPage, episodes.length) - 1].number;
+        return '<button data-page="' + page + '" aria-pressed="' + (page === 0) + '">' +
+          esc(first === last ? first : first + '–' + last) + '</button>';
+      }).join('');
+      ranges.addEventListener('click', event => {
+        const button = event.target.closest('[data-page]');
+        if (!button || button.getAttribute('aria-pressed') === 'true') return;
+        ranges.querySelectorAll('button').forEach(option => option.setAttribute('aria-pressed', String(option === button)));
+        showPage(Number(button.dataset.page));
+      });
+    }
+    return selection;
+  }
+
   function collectionVideo(collection, index) {
     return Object.assign({}, collection.episodes[index].item, {collectionId: collection.id, episodeIndex: index});
   }
 
   function playItem(item) {
     if (!item.vidsrc && !item.gogoanime) { openModal('player', item); return; }
+    if (androidClient && item.gogoanime && !item.episodeInfo) { openModal('episodes', item); return; }
     const path = androidClient && (item.gogoanime ? gogoanime.playerPath(item) : vidsrc.playerPath(item));
     if (path) {
       providerSelection = {item, focus: focusAnchor()};
@@ -2218,7 +2275,7 @@
       case 'home': go('home'); break;
       case 'detail': if (item) openModal('detail', item); break;
       case 'play': if (item) playItem(item); break;
-      case 'episodes': if (item && (item.kind === 'collection' || androidClient && item.vidsrc || installedAddon(item))) openModal('episodes', item); break;
+      case 'episodes': if (item && (item.kind === 'collection' || androidClient && (item.vidsrc || item.gogoanime) || installedAddon(item))) openModal('episodes', item); break;
       case 'next-episode': advanceEpisode(state.player, button); break;
       case 'save': if (item) toggleSave(item); break;
       case 'close': closeModal(false); break;

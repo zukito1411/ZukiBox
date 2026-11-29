@@ -4,6 +4,7 @@
   const catalog = window.ZukiBoxCatalog;
   const origin = '/gogo-catalog/';
   const slugPattern = /^[a-z0-9-]{1,200}-([1-9][0-9]{0,8})$/;
+  const episodePattern = /^(?:0|[1-9][0-9]{0,4})(?:\.[0-9]{1,4})?$/;
   const genres = new Map([
     ['Action', 'action'], ['Adventure', 'adventure'], ['Comedy', 'comedy'], ['Drama', 'drama'],
     ['Fantasy', 'fantasy'], ['Horror', 'horror'], ['Mystery', 'mystery'], ['Romance', 'romance'],
@@ -61,6 +62,12 @@
     return {items, rankings: items.map(item => ({...item, key: item.id})), cursor: {page: page + 1}, more};
   }
 
+  function parsePage(text) {
+    const template = document.createElement('template');
+    template.innerHTML = text;
+    return template.content;
+  }
+
   async function browsePage(genre, query, sort, cursor, signal) {
     const page = cursor.page || 1;
     if (query || sort === 'title' && !genres.has(genre)) {
@@ -72,9 +79,7 @@
     if (response.status === 404 && page > 1) return pageOf([], page, false);
     if (!response.ok) throw new Error('Gogoanime is unavailable.');
 
-    const template = document.createElement('template');
-    template.innerHTML = await response.text();
-    const list = template.content.querySelector('main > div > section');
+    const list = parsePage(await response.text()).querySelector('main > div > section');
     if (!list) throw new Error('Gogoanime returned an invalid listing.');
     const items = Array.from(list.querySelectorAll('ul > li > a[href^="/watch/"]')).map(link => {
       const path = /^\/watch\/([^/]+)\/$/.exec(link.getAttribute('href'));
@@ -95,9 +100,27 @@
     return signal && signal.aborted ? [] : matching(items, query).slice(0, 48);
   }
 
-  function playerPath(item) {
-    return typeof item.gogoanime === 'string' && slugPattern.test(item.gogoanime) ? '/player/gogoanime/' + item.gogoanime : '';
+  async function episodeList(item, signal) {
+    if (typeof item.gogoanime !== 'string' || !slugPattern.test(item.gogoanime)) throw new Error('This anime could not be found.');
+    const response = await fetch(origin + 'episodes/' + item.gogoanime, {signal});
+    if (!response.ok) throw new Error('Gogoanime episodes are unavailable right now.');
+    const page = parsePage(await response.text());
+    const numbers = Array.from(page.querySelectorAll('#w-episodes button[data-n]'), button => button.dataset.n)
+      .filter(number => episodePattern.test(number));
+    const episodes = Array.from(new Set(numbers)).sort((a, b) => Number(a) - Number(b)).map(number => ({number}));
+    const audio = ['sub', 'dub'].filter(track => page.querySelector('.w-lang[data-lang="' + track + '"]'));
+    return {episodes, audio};
   }
 
-  window.ZukiBoxGogoanime = {browsePage, canBrowse, find, playerPath};
+  function watchEpisode(item, episode, audio) {
+    return {...item, id: item.id + '-episode-' + episode.number, episodeInfo: episode, gogoAudio: audio};
+  }
+
+  function playerPath(item) {
+    const number = item.episodeInfo && item.episodeInfo.number;
+    if (typeof item.gogoanime !== 'string' || !slugPattern.test(item.gogoanime) || !episodePattern.test(number)) return '';
+    return '/player/gogoanime/' + item.gogoanime + '/' + number + '/' + (item.gogoAudio === 'dub' ? 'dub' : 'sub');
+  }
+
+  window.ZukiBoxGogoanime = {browsePage, canBrowse, find, episodeList, watchEpisode, playerPath};
 })();

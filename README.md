@@ -14,7 +14,7 @@ Press OK on a search field to open the TV keyboard. Choose **Search** on the key
 
 Playback availability depends on the provider and region. ZukiBox prefers VidSrc when a matching title is available. On Android, select **Play** to start VidSrc. Use the directional pad and OK to select VidSrc’s gear or CC button, or tap those controls on a phone. **VidSrc controls** and the remote’s CC button move the pointer near the control bar. A direction or OK wakes the pointer after it hides. Press **Back** or **Menu** to show ZukiBox’s controls. Press Back again to leave the player. Connection drops and playback stalls retry in VidSrc. Choose **Other sources** to check for alternatives.
 
-On Android, the Anime tab and title search use the public catalog at `gogoanimes.org`. Selecting a Gogoanime title opens its watch page inside ZukiBox. Use the remote pointer or touch to select episodes, switch audio, and control the provider’s embedded player.
+On Android, the Anime tab and title search use the public catalog at `gogoanimes.org`. Open **Episodes** to choose an episode inside ZukiBox. Long series have episode ranges, and **Subbed** or **Dubbed** is available when the provider lists both. The selected episode opens in a full-screen player view. Press **Back** to return to the episode picker.
 
 VidSrc manages resolution in its own gear menu. When ZukiBox plays a direct stream, selecting a resolution keeps it fixed during recovery. Choose **Auto** to let ZukiBox switch resolutions. Account prompts, premium links, and streams requiring custom request headers are filtered out of direct sources.
 

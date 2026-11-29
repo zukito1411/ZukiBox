@@ -11,6 +11,7 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowInsets;
@@ -27,6 +28,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import org.json.JSONException;
@@ -53,6 +55,13 @@ public final class MainActivity extends Activity {
     private ProviderPointer providerPointer;
     private int providerInputGeneration;
     private boolean gogoanimePlayer;
+    private TextView gogoLoading;
+    private final Runnable gogoOpenTimeout = new Runnable() {
+        @Override
+        public void run() {
+            failGogoPlayback(providerWeb);
+        }
+    };
     private NativeVideoPlayer nativePlayer;
     private OfficialCatalogFeeds officialFeeds;
     private View fullscreenView;
@@ -110,7 +119,10 @@ public final class MainActivity extends Activity {
                     if (ready && page != null && isApp(Uri.parse(page)) && uri.getQuery() == null && uri.getFragment() == null) {
                         if ("/player/matroska".equals(path)) showNativePlayer();
                         else if ("/player/matroska-metadata".equals(path)) updateNativePlayer();
-                        else if (PLAYER_ROUTE.matcher(path).matches() || Gogoanime.watchPage(path) != null) showProviderPlayer(path);
+                        else {
+                            Gogoanime.Playback anime = Gogoanime.playback(path);
+                            if (anime != null || PLAYER_ROUTE.matcher(path).matches()) showProviderPlayer(path, anime);
+                        }
                     }
                     return true;
                 }
@@ -255,11 +267,10 @@ public final class MainActivity extends Activity {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private void showProviderPlayer(String path) {
+    private void showProviderPlayer(String path, Gogoanime.Playback anime) {
         if (providerWeb != null || nativePlayer != null || fullscreenView != null) return;
         String videoPath = path.substring("/player".length());
-        Uri gogoWatch = Gogoanime.watchPage(path);
-        gogoanimePlayer = gogoWatch != null;
+        gogoanimePlayer = anime != null;
         providerWeb = new WebView(this);
         providerWeb.setBackgroundColor(Color.BLACK);
         WebSettings settings = providerWeb.getSettings();
@@ -278,7 +289,7 @@ public final class MainActivity extends Activity {
             @Override
             public void onDownloadStart(String url, String agent, String disposition, String type, long bytes) {}
         });
-        providerWeb.setWebViewClient(gogoanimePlayer ? gogoanimeClient() : new WebViewClient() {
+        providerWeb.setWebViewClient(gogoanimePlayer ? gogoanimeClient(anime) : new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
@@ -340,34 +351,90 @@ public final class MainActivity extends Activity {
         providerPanel = new FrameLayout(this);
         providerPanel.setBackgroundColor(Color.BLACK);
         providerPanel.addView(providerWeb, matchParent());
+        if (gogoanimePlayer) {
+            providerWeb.setVisibility(View.INVISIBLE);
+            gogoLoading = new TextView(this);
+            gogoLoading.setText("Opening episode " + anime.episode + "…");
+            gogoLoading.setTextColor(Color.WHITE);
+            gogoLoading.setTextSize(18);
+            providerPanel.addView(gogoLoading, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+            root.postDelayed(gogoOpenTimeout, 22000);
+        }
         web.setVisibility(View.INVISIBLE);
         root.addView(providerPanel, matchParent());
         providerPointer = new ProviderPointer(this);
         root.addView(providerPointer, matchParent());
         providerWeb.setFocusableInTouchMode(true);
-        providerWeb.requestFocus();
+        if (!gogoanimePlayer) providerWeb.requestFocus();
         updatePlaybackOrientation();
-        Uri playerPage = gogoanimePlayer ? gogoWatch : new Uri.Builder().scheme("https").authority(PLAYER_HOST)
+        Uri playerPage = gogoanimePlayer ? anime.page : new Uri.Builder().scheme("https").authority(PLAYER_HOST)
                 .path("/provider-player.html").appendQueryParameter("video", videoPath).build();
         providerWeb.loadUrl(playerPage.toString());
     }
 
-    private WebViewClient gogoanimeClient() {
+    private WebViewClient gogoanimeClient(Gogoanime.Playback anime) {
         return new WebViewClient() {
+            private boolean preparing;
+
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
-                if (request.isForMainFrame()) return !Gogoanime.isWatchPage(uri);
+                if (request.isForMainFrame()) return gogoLoading == null || !anime.matchesPage(uri);
                 return !"https".equals(uri.getScheme()) || isApp(uri) || isPlayer(uri);
             }
 
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
-                if ((request.isForMainFrame() && !Gogoanime.isWatchPage(uri)) || isApp(uri) || isPlayer(uri)) return missingAsset();
+                if ((request.isForMainFrame() && !anime.matchesPage(uri)) || isApp(uri) || isPlayer(uri)) return missingAsset();
                 return null;
             }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (view != providerWeb || gogoLoading == null || preparing || !anime.matchesPage(Uri.parse(url))) return;
+                preparing = true;
+                try {
+                    view.evaluateJavascript(anime.playerScript(getAssets()), new ValueCallback<String>() {
+                        @Override
+                        public void onReceiveValue(String result) {
+                            if (view != providerWeb || gogoLoading == null) return;
+                            if (!"true".equals(result)) { failGogoPlayback(view); return; }
+                            view.postVisualStateCallback(0, new WebView.VisualStateCallback() {
+                                @Override
+                                public void onComplete(long requestId) {
+                                    if (view != providerWeb || gogoLoading == null) return;
+                                    root.removeCallbacks(gogoOpenTimeout);
+                                    providerPanel.removeView(gogoLoading);
+                                    gogoLoading = null;
+                                    view.setVisibility(View.VISIBLE);
+                                    view.requestFocus();
+                                }
+                            });
+                        }
+                    });
+                } catch (IOException ignored) {
+                    failGogoPlayback(view);
+                }
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (request.isForMainFrame()) failGogoPlayback(view);
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
+                if (request.isForMainFrame()) failGogoPlayback(view);
+            }
         };
+    }
+
+    private void failGogoPlayback(WebView view) {
+        if (view == null || view != providerWeb || gogoLoading == null) return;
+        closeProviderPlayer(false);
+        Toast.makeText(this, "Gogoanime could not open this episode.", Toast.LENGTH_LONG).show();
     }
 
     private static boolean isProviderRequest(WebResourceRequest request) {
@@ -414,6 +481,8 @@ public final class MainActivity extends Activity {
 
     private void closeProviderPlayer(boolean useAlternate, int position, int duration) {
         if (providerWeb == null) return;
+        root.removeCallbacks(gogoOpenTimeout);
+        gogoLoading = null;
         closeFullscreenView();
         providerPointer.hide();
         root.removeView(providerPointer);
