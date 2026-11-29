@@ -14,7 +14,8 @@
   <main class="overlay expanded">
     <section class="player-shell" id="stage" tabindex="-1" aria-label="ZukiBox player">
       <div class="player-frame">
-        <iframe id="source" title="VidSrc player" tabindex="-1" sandbox="allow-scripts allow-same-origin allow-forms allow-presentation" allow="autoplay; fullscreen" allowfullscreen></iframe>
+        <!-- The provider expects its standard embed. MainActivity isolates this player in a separate WebView. -->
+        <iframe id="source" title="VidSrc player" tabindex="-1" allow="autoplay; fullscreen" allowfullscreen></iframe>
       </div>
       <div class="dialog-head" data-player-chrome>
         <button class="action close" id="back">Back to ZukiBox</button>

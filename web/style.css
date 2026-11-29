@@ -218,7 +218,10 @@ footer button { padding: .42rem .57rem; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .hero-image img { transition: opacity .8s ease; }
-  .player-shell::before, [data-player-chrome] { transition: opacity .18s ease, visibility .18s; }
+  .player-shell::before, [data-player-chrome] { transition: opacity .18s ease; }
+  .player-shell.controls-hidden::before, .player-shell.controls-hidden [data-player-chrome] {
+    transition: opacity .18s ease, visibility 0s linear .18s;
+  }
   .page, .hero-copy { animation: page-enter .24s ease-out; }
   .overlay:not([hidden]) .dialog { animation: dialog-enter .21s ease-out; }
   .overlay.expanded .dialog { animation: none; }

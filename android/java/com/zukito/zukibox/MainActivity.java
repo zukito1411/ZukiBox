@@ -59,6 +59,7 @@ public final class MainActivity extends Activity {
         root.setBackgroundColor(Color.BLACK);
         web = new WebView(this);
         web.setBackgroundColor(Color.BLACK);
+        web.setFocusableInTouchMode(true);
         root.addView(web, matchParent());
         setContentView(root);
 
@@ -99,9 +100,10 @@ public final class MainActivity extends Activity {
 
             @Override
             public void onPageFinished(WebView view, String url) {
-                if (isApp(Uri.parse(url))) {
+                if (!ready && isApp(Uri.parse(url))) {
                     ready = true;
-                    web.requestFocus();
+                    if (!web.hasFocus()) web.requestFocus();
+                    evaluate("window.ZukiBoxRemote && window.ZukiBoxRemote.restoreFocus()");
                 }
             }
         });
@@ -230,6 +232,10 @@ public final class MainActivity extends Activity {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
+                // Only the bundled player page may be a top-level document in this WebView.
+                if (request.isForMainFrame() && (!isPlayer(uri) || !"/provider-player.html".equals(uri.getEncodedPath()))) {
+                    return missingAsset();
+                }
                 if (isApp(uri)) return missingAsset();
                 if (!isPlayer(uri)) return null;
                 String path = uri.getEncodedPath();
@@ -275,6 +281,7 @@ public final class MainActivity extends Activity {
         providerPanel = null;
         web.setVisibility(View.VISIBLE);
         web.requestFocus();
+        evaluate("window.ZukiBoxRemote && window.ZukiBoxRemote.providerClosed()");
         hideSystemBars();
     }
 
@@ -445,6 +452,7 @@ public final class MainActivity extends Activity {
         if (providerPanel == null) {
             web.setVisibility(View.VISIBLE);
             web.requestFocus();
+            evaluate("window.ZukiBoxRemote && window.ZukiBoxRemote.restoreFocus()");
         } else {
             providerPanel.setVisibility(View.VISIBLE);
             providerWeb.requestFocus();

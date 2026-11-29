@@ -15,6 +15,7 @@
   const browse = document.getElementById('browse');
   const overlay = document.getElementById('overlay');
   const navbar = document.querySelector('.topbar');
+  const tabButtons = Array.from(navbar.querySelectorAll('button[data-tab]'));
   const footer = document.getElementById('footer');
   const announcement = document.getElementById('announcement');
   const storageKey = 'zukibox-tv-v1';
@@ -54,6 +55,8 @@
   let hlsApi;
   let nativeRequest;
   let nativeMetadata;
+  let lastFocus;
+  let providerReturnFocus;
 
   function load() {
     try {
@@ -544,8 +547,8 @@
   }
   function render() {
     clearTimeout(featured.timer);
-    const tabs = navbar.querySelectorAll('.tabs button, .tools button');
-    Array.from(tabs).forEach(button => {
+    const anchor = browse.contains(document.activeElement) ? focusAnchor() : null;
+    tabButtons.forEach(button => {
       if (button.dataset.tab === state.tab) button.setAttribute('aria-current', 'page');
       else button.removeAttribute('aria-current');
     });
@@ -561,6 +564,7 @@
       renderResults();
     } else browse.innerHTML = renderCategory(state.tab);
     wireImages(browse);
+    if (anchor) restoreFocus(anchor);
   }
 
   function sourceRank(item) {
@@ -847,7 +851,7 @@
       render();
     }
     scrollTop();
-    const nav = navbar.querySelector('.tabs [data-tab="' + tab + '"], .tools [data-tab="' + tab + '"]');
+    const nav = tabButton();
     if (nav) focus(nav, false);
     else if (tab === 'addons') focus(document.getElementById('addon-input'), false);
     if (tab === 'search' && state.results.length === 0) scheduleSearch(state.query, true);
@@ -858,8 +862,7 @@
     clearTimeout(featured.timer);
     if (!fromHistory) history.pushState({zukiboxTab: state.tab, modal: kind, itemId: item && item.id}, '', location.href);
     if (!state.modal) {
-      const active = document.activeElement;
-      state.returnFocus = {element: active, key: actionKey(active), top: active ? active.getBoundingClientRect().top : 0};
+      state.returnFocus = focusAnchor();
       navbar.setAttribute('inert', '');
       browse.setAttribute('inert', '');
       footer.setAttribute('inert', '');
@@ -893,13 +896,7 @@
     [navbar, browse, footer].forEach(element => element.removeAttribute('inert'));
     document.body.style.overflow = '';
     if (refresh) render();
-    const anchor = state.returnFocus;
-    let match = anchor && anchor.element && anchor.element.isConnected ? anchor.element : null;
-    if (!match && anchor && anchor.key) {
-      match = Array.from(document.querySelectorAll(navQuery)).filter(element => actionKey(element) === anchor.key)
-        .sort((a, b) => Math.abs(a.getBoundingClientRect().top - anchor.top) - Math.abs(b.getBoundingClientRect().top - anchor.top))[0];
-    }
-    focus(match || navbar.querySelector('[aria-current]'));
+    restoreFocus(state.returnFocus, true);
     state.returnFocus = null;
     scheduleFeatured();
   }
@@ -988,7 +985,10 @@
   function playItem(item) {
     if (!item.vidsrc) { openModal('player', item); return; }
     const path = androidClient && vidsrc.playerPath(item);
-    if (path) location.assign(path);
+    if (path) {
+      providerReturnFocus = focusAnchor();
+      location.assign(path);
+    }
   }
 
   function showCountries() {
@@ -1818,18 +1818,40 @@
       !element.closest('[inert]') && element.getClientRects().length);
   }
 
+  function tabButton() {
+    return tabButtons.find(button => button.dataset.tab === state.tab);
+  }
+
+  function focusAnchor(element = document.activeElement) {
+    return {element, key: actionKey(element), top: element ? element.getBoundingClientRect().top : 0};
+  }
+
+  function restoreFocus(anchor, scroll = false, options = candidates()) {
+    let target = anchor && anchor.element;
+    if (!options.includes(target)) {
+      target = anchor && anchor.key && options.filter(element => actionKey(element) === anchor.key)
+        .sort((a, b) => Math.abs(a.getBoundingClientRect().top - anchor.top) - Math.abs(b.getBoundingClientRect().top - anchor.top))[0];
+    }
+    const fallback = state.modal ? options[0] : tabButton() || document.getElementById('addon-input');
+    target = target || fallback;
+    if (!options.includes(target)) return null;
+    focus(target, scroll);
+    return target;
+  }
+
   function move(direction) {
     const options = candidates();
-    const active = document.activeElement;
+    const active = options.includes(document.activeElement) ? document.activeElement : restoreFocus(lastFocus, false, options);
+    if (!active) return;
+    const tabIndex = tabButtons.indexOf(active);
+    if (tabIndex >= 0 && (direction === 'left' || direction === 'right')) {
+      focus(tabButtons[tabIndex + (direction === 'right' ? 1 : -1)]);
+      return;
+    }
     const featuredAction = direction === 'down' && state.tab === 'home' && !state.modal && navbar.contains(active) &&
       browse.querySelector('.hero .primary');
     if (featuredAction) {
       focus(featuredAction);
-      return;
-    }
-    if (!options.includes(active)) {
-      const fallback = state.modal ? options[0] : browse.querySelector('.hero .primary') || navbar.querySelector('[aria-current]');
-      focus(fallback);
       return;
     }
     if (direction === 'down' && navbar.contains(active) && !state.modal) {
@@ -1980,6 +2002,11 @@
   window.ZukiBoxRemote = {
     back: goBack,
     wake: revealControls,
+    restoreFocus: () => restoreFocus(lastFocus),
+    providerClosed() {
+      restoreFocus(providerReturnFocus || lastFocus);
+      providerReturnFocus = null;
+    },
     takeNativeRequest() {
       const request = nativeRequest;
       nativeRequest = null;
@@ -2011,7 +2038,7 @@
         else if (input && active.id === 'addon-input') addSource();
         else if (input) setTitleQuery(active.value, true);
         else if (active && (active.tagName === 'BUTTON' || active.tagName === 'A')) active.click();
-        else focus(browse.querySelector('.hero .primary') || navbar.querySelector('[aria-current]'));
+        else restoreFocus(lastFocus);
       }
     },
     pause() {
@@ -2277,6 +2304,9 @@
     if (route.zukiboxTab !== state.tab) go(route.zukiboxTab, true);
   });
   window.addEventListener('pagehide', () => remember(state.player));
+  document.addEventListener('focusin', event => {
+    if (event.target.matches(navQuery) && (!state.modal || overlay.contains(event.target))) lastFocus = focusAnchor(event.target);
+  });
   document.addEventListener('visibilitychange', scheduleFeatured);
   browse.addEventListener('focusin', scheduleFeatured);
   browse.addEventListener('focusout', () => setTimeout(scheduleFeatured, 0));
@@ -2300,7 +2330,7 @@
   });
   const androidApp = location.hostname === 'appassets.androidplatform.net';
   if (androidApp || matchMedia('(min-width: 800px)').matches) {
-    focus(navbar.querySelector('[aria-current]'), false);
+    restoreFocus();
   }
   if (!androidApp && 'serviceWorker' in navigator && location.protocol === 'https:') {
     navigator.serviceWorker.register('sw.js').catch(() => {});

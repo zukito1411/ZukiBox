@@ -53,6 +53,19 @@
     }
   }
 
+  function waitForPlayback() {
+    clearTimeout(startup);
+    startup = setTimeout(() => {
+      if (started) return;
+      get('status').textContent = 'This stream hasn’t started. Try again or go back to choose another source.';
+      retry.hidden = false;
+      if (sourceFocused) {
+        showControls();
+        retry.focus();
+      }
+    }, 16000);
+  }
+
   function start() {
     if (!video) return;
     connected = playing = started = scrubbing = false;
@@ -62,13 +75,7 @@
     syncTimeline();
     showControls();
     source.focus();
-    clearTimeout(startup);
-    startup = setTimeout(() => {
-      if (connected) return;
-      get('status').textContent = 'Playback has not started. Try the source controls or reload the stream.';
-      retry.hidden = false;
-      if (sourceFocused) showControls();
-    }, 16000);
+    waitForPlayback();
     frame.src = origin + '/embed' + route + '?autoplay=1&ds_lang=en%2Ceng';
   }
 
@@ -86,10 +93,12 @@
     if (status !== 'seeked') playing = status === 'playing';
     const justStarted = playing && !started;
     started = started || playing;
-    clearTimeout(startup);
-    get('status').textContent = '';
     play.hidden = false;
-    retry.hidden = true;
+    if (started) {
+      clearTimeout(startup);
+      get('status').textContent = '';
+      retry.hidden = true;
+    }
     play.textContent = playing ? 'Pause' : 'Play';
     if (Number.isFinite(length) && length > 0) duration = length;
     if (Number.isFinite(progress) && progress >= 0) position = progress;
@@ -105,6 +114,7 @@
     sourceFocused = true;
     controls.hide();
     frame.focus();
+    if (!started) waitForPlayback();
   };
   play.onclick = () => send(playing ? 'pause' : 'play');
   get('rewind').onclick = () => seekTo(position - 10);
