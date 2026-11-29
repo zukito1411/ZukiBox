@@ -58,9 +58,13 @@ final class Gogoanime {
         }
 
         String playerScript(AssetManager assets) throws IOException {
+            String events;
+            try (InputStream input = assets.open("provider-episode-events.js")) {
+                events = new String(readBounded(input, 8192), StandardCharsets.UTF_8);
+            }
             try (InputStream input = assets.open("gogoanime-player.js")) {
                 String function = new String(readBounded(input, 8192), StandardCharsets.UTF_8);
-                return function + "(" + JSONObject.quote(page.getEncodedPath()) + "," + JSONObject.quote(episode)
+                return events + "\n" + function + "(" + JSONObject.quote(page.getEncodedPath()) + "," + JSONObject.quote(episode)
                         + "," + JSONObject.quote(audio) + ");";
             }
         }

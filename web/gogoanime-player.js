@@ -17,6 +17,22 @@
   const source = new URL(frame.src);
   if (source.origin !== 'https://play.gogoanimes.org' || source.pathname !== '/watch') return false;
 
+  window.addEventListener('message', event => {
+    if (event.origin !== source.origin || event.source !== frame.contentWindow) return;
+    const update = event.data;
+    if (!update || update.channel !== 'animo-player') return;
+    if (update.event === 'ended') {
+      window.ZukiBoxEpisodeEnded(true);
+      return;
+    }
+    if (update.event !== 'time' && update.event !== 'watching-log') return;
+    const time = update.event === 'time' ? update.time : update.currentTime;
+    const duration = update.duration;
+    if (!Number.isFinite(time) || !Number.isFinite(duration) || duration <= 0 || time < 0) return;
+    if (time >= duration) window.ZukiBoxEpisodeEnded(true);
+    else if (time < duration - 2) window.ZukiBoxEpisodeEnded(false);
+  });
+
   for (const [property, value] of Object.entries({
     position: 'fixed', inset: '0', width: '100%', height: '100%', 'z-index': '2147483647',
     margin: '0', padding: '0', 'min-height': '0', 'max-height': 'none', 'max-width': 'none', background: '#000'

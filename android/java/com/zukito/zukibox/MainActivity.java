@@ -27,6 +27,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -53,6 +54,9 @@ public final class MainActivity extends Activity {
     private WebView providerWeb;
     private FrameLayout providerPanel;
     private ProviderPointer providerPointer;
+    private WebMessagePort providerEpisodePort;
+    private boolean providerEpisodeFinished;
+    private Button providerNextEpisode;
     private int providerInputGeneration;
     private boolean gogoanimePlayer;
     private TextView gogoLoading;
@@ -121,7 +125,7 @@ public final class MainActivity extends Activity {
                         else if ("/player/matroska-metadata".equals(path)) updateNativePlayer();
                         else {
                             Gogoanime.Playback anime = Gogoanime.playback(path);
-                            if (anime != null || PLAYER_ROUTE.matcher(path).matches()) showProviderPlayer(path, anime);
+                            if (anime != null || PLAYER_ROUTE.matcher(path).matches()) showProviderPlayer(path, anime, false);
                         }
                     }
                     return true;
@@ -254,7 +258,11 @@ public final class MainActivity extends Activity {
                 (providerPanel == null ? web : providerPanel).setVisibility(View.INVISIBLE);
                 root.addView(view, matchParent());
                 view.setFocusableInTouchMode(true);
-                view.requestFocus();
+                if (providerNextEpisode == null) view.requestFocus();
+                else {
+                    providerNextEpisode.bringToFront();
+                    providerNextEpisode.requestFocus();
+                }
                 updatePlaybackOrientation();
                 hideSystemBars();
             }
@@ -267,7 +275,7 @@ public final class MainActivity extends Activity {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private void showProviderPlayer(String path, Gogoanime.Playback anime) {
+    private void showProviderPlayer(String path, Gogoanime.Playback anime, boolean startEpisode) {
         if (providerWeb != null || nativePlayer != null || fullscreenView != null) return;
         String videoPath = path.substring("/player".length());
         gogoanimePlayer = anime != null;
@@ -297,6 +305,7 @@ public final class MainActivity extends Activity {
                 if (request.isForMainFrame()) {
                     if (view == providerWeb && isPlayer(uri) && "/control".equals(uri.getEncodedPath())
                             && "GET".equals(request.getMethod()) && uri.getQuery() == null && uri.getFragment() == null) {
+                        if (videoPath.startsWith("/tv/")) connectProviderEpisodes(view, Uri.parse("https://" + PLAYER_HOST));
                         handleProviderAction(view);
                     }
                     return true;
@@ -321,10 +330,19 @@ public final class MainActivity extends Activity {
                 if (!"GET".equals(request.getMethod()) || path == null) return missingAsset();
                 switch (path) {
                     case "/provider-player.html": return request.isForMainFrame() ? openAsset(uri) : missingAsset();
+                    case "/provider-episode-events.js":
                     case "/provider-player.js":
                     case "/player-controls.js":
                     case "/style.css": return openAsset(uri);
                     default: return missingAsset();
+                }
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                Uri page = Uri.parse(url);
+                if (videoPath.startsWith("/tv/") && isPlayer(page) && "/provider-player.html".equals(page.getEncodedPath())) {
+                    connectProviderEpisodes(view, Uri.parse("https://" + PLAYER_HOST));
                 }
             }
 
@@ -368,8 +386,10 @@ public final class MainActivity extends Activity {
         providerWeb.setFocusableInTouchMode(true);
         if (!gogoanimePlayer) providerWeb.requestFocus();
         updatePlaybackOrientation();
-        Uri playerPage = gogoanimePlayer ? anime.page : new Uri.Builder().scheme("https").authority(PLAYER_HOST)
-                .path("/provider-player.html").appendQueryParameter("video", videoPath).build();
+        Uri.Builder bundledPlayer = new Uri.Builder().scheme("https").authority(PLAYER_HOST)
+                .path("/provider-player.html").appendQueryParameter("video", videoPath);
+        if (startEpisode) bundledPlayer.appendQueryParameter("startEpisode", "1");
+        Uri playerPage = gogoanimePlayer ? anime.page : bundledPlayer.build();
         providerWeb.loadUrl(playerPage.toString());
     }
 
@@ -401,6 +421,7 @@ public final class MainActivity extends Activity {
                         public void onReceiveValue(String result) {
                             if (view != providerWeb || gogoLoading == null) return;
                             if (!"true".equals(result)) { failGogoPlayback(view); return; }
+                            connectProviderEpisodes(view, Uri.parse("https://" + anime.page.getHost()));
                             view.postVisualStateCallback(0, new WebView.VisualStateCallback() {
                                 @Override
                                 public void onComplete(long requestId) {
@@ -409,7 +430,7 @@ public final class MainActivity extends Activity {
                                     providerPanel.removeView(gogoLoading);
                                     gogoLoading = null;
                                     view.setVisibility(View.VISIBLE);
-                                    view.requestFocus();
+                                    if (providerNextEpisode == null) view.requestFocus();
                                 }
                             });
                         }
@@ -435,6 +456,102 @@ public final class MainActivity extends Activity {
         if (view == null || view != providerWeb || gogoLoading == null) return;
         closeProviderPlayer(false);
         Toast.makeText(this, "Gogoanime could not open this episode.", Toast.LENGTH_LONG).show();
+    }
+
+    private void connectProviderEpisodes(WebView view, Uri origin) {
+        if (view != providerWeb || providerEpisodePort != null) return;
+        WebMessagePort[] ports = view.createWebMessageChannel();
+        providerEpisodePort = ports[0];
+        providerEpisodePort.setWebMessageCallback(new WebMessagePort.WebMessageCallback() {
+            @Override
+            public void onMessage(WebMessagePort port, WebMessage message) {
+                if (view != providerWeb || port != providerEpisodePort) return;
+                if ("completed".equals(message.getData()) && !providerEpisodeFinished) {
+                    providerEpisodeFinished = true;
+                    showNextEpisode(view);
+                } else if ("playing".equals(message.getData())) {
+                    providerEpisodeFinished = false;
+                    Button next = providerNextEpisode;
+                    if (next != null && next.isEnabled()) {
+                        boolean focused = next.hasFocus();
+                        removeNextEpisodeButton();
+                        if (focused) (fullscreenView == null ? providerWeb : fullscreenView).requestFocus();
+                    }
+                }
+            }
+        });
+        view.postWebMessage(new WebMessage("zukibox-episode-events", new WebMessagePort[]{ports[1]}), origin);
+    }
+
+    private void showNextEpisode(WebView current) {
+        if (current != providerWeb || !providerEpisodeFinished || providerNextEpisode != null) return;
+        web.evaluateJavascript("window.ZukiBoxRemote ? window.ZukiBoxRemote.hasNextProviderEpisode() : false", new ValueCallback<String>() {
+            @Override
+            public void onReceiveValue(String result) {
+                if (current != providerWeb || !providerEpisodeFinished || providerNextEpisode != null) return;
+                if ("null".equals(result)) {
+                    root.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            showNextEpisode(current);
+                        }
+                    }, 400);
+                    return;
+                }
+                if (!"true".equals(result)) return;
+                Button next = new Button(MainActivity.this);
+                next.setText("Next episode");
+                next.setAllCaps(false);
+                next.setFocusableInTouchMode(true);
+                next.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View view) {
+                        advanceProviderEpisode(current, next);
+                    }
+                });
+                FrameLayout.LayoutParams layout = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.END);
+                float density = getResources().getDisplayMetrics().density;
+                layout.setMarginEnd(Math.round(24 * density));
+                layout.bottomMargin = Math.round(76 * density);
+                providerInputGeneration++;
+                providerPointer.hide();
+                providerNextEpisode = next;
+                root.addView(next, layout);
+                next.requestFocus();
+            }
+        });
+    }
+
+    private void advanceProviderEpisode(WebView current, Button next) {
+        if (current != providerWeb || next != providerNextEpisode || !next.isEnabled()) return;
+        next.setEnabled(false);
+        web.evaluateJavascript("window.ZukiBoxRemote && window.ZukiBoxRemote.takeNextProviderEpisode()", new ValueCallback<String>() {
+            @Override
+            public void onReceiveValue(String result) {
+                if (current != providerWeb || next != providerNextEpisode) return;
+                String path = "";
+                try {
+                    if (result != null) path = new JSONObject(result).optString("path");
+                } catch (JSONException ignored) {
+                    // The episode list no longer has a next entry.
+                }
+                Gogoanime.Playback anime = gogoanimePlayer ? Gogoanime.playback(path) : null;
+                if (anime == null && (gogoanimePlayer || !path.startsWith("/player/tv/") || !PLAYER_ROUTE.matcher(path).matches())) {
+                    removeNextEpisodeButton();
+                    (fullscreenView == null ? providerWeb : fullscreenView).requestFocus();
+                    Toast.makeText(MainActivity.this, "The next episode is unavailable.", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                removeProviderPlayer();
+                showProviderPlayer(path, anime, true);
+            }
+        });
+    }
+
+    private void removeNextEpisodeButton() {
+        if (providerNextEpisode != null) root.removeView(providerNextEpisode);
+        providerNextEpisode = null;
     }
 
     private static boolean isProviderRequest(WebResourceRequest request) {
@@ -481,8 +598,24 @@ public final class MainActivity extends Activity {
 
     private void closeProviderPlayer(boolean useAlternate, int position, int duration) {
         if (providerWeb == null) return;
+        removeProviderPlayer();
+        web.setVisibility(View.VISIBLE);
+        web.requestFocus();
+        evaluate("window.ZukiBoxRemote && window.ZukiBoxRemote.providerClosed(" + useAlternate + "," + position + "," + duration + ")");
+        // When the provider hands off to the inline player, let that view report the new state.
+        if (!useAlternate) updatePlaybackOrientation();
+        hideSystemBars();
+    }
+
+    private void removeProviderPlayer() {
         root.removeCallbacks(gogoOpenTimeout);
         gogoLoading = null;
+        if (providerEpisodePort != null) {
+            providerEpisodePort.close();
+            providerEpisodePort = null;
+        }
+        providerEpisodeFinished = false;
+        removeNextEpisodeButton();
         closeFullscreenView();
         providerPointer.hide();
         root.removeView(providerPointer);
@@ -494,12 +627,6 @@ public final class MainActivity extends Activity {
         providerWeb = null;
         providerPanel = null;
         gogoanimePlayer = false;
-        web.setVisibility(View.VISIBLE);
-        web.requestFocus();
-        evaluate("window.ZukiBoxRemote && window.ZukiBoxRemote.providerClosed(" + useAlternate + "," + position + "," + duration + ")");
-        // When the provider hands off to the inline player, let that view report the new state.
-        if (!useAlternate) updatePlaybackOrientation();
-        hideSystemBars();
     }
 
     private void showNativePlayer() {
@@ -586,6 +713,17 @@ public final class MainActivity extends Activity {
         }
         boolean pressed = event.getAction() == KeyEvent.ACTION_DOWN;
         boolean repeat = event.getRepeatCount() > 0;
+        Button next = providerNextEpisode;
+        if (next != null && isPointerKey(key)) {
+            if (pressed && "Enter".equals(key) && (next.hasFocus() || providerPointer.isOver(next))) {
+                if (!repeat && next.isEnabled()) next.performClick();
+            } else if (pressed) {
+                View target = fullscreenView == null ? providerWeb : fullscreenView;
+                if (next.hasFocus()) target.requestFocus();
+                dispatchPointerKey(target, key, repeat);
+            }
+            return true;
+        }
         if (fullscreenView != null) {
             if (providerPointer == null) return super.dispatchKeyEvent(event);
             if (isPointerKey(key)) {
@@ -724,7 +862,7 @@ public final class MainActivity extends Activity {
             evaluate("window.ZukiBoxRemote && window.ZukiBoxRemote.restoreFocus()");
         } else {
             providerPanel.setVisibility(View.VISIBLE);
-            providerWeb.requestFocus();
+            (providerNextEpisode == null ? providerWeb : providerNextEpisode).requestFocus();
         }
         if (callback != null) callback.onCustomViewHidden();
         updatePlaybackOrientation();

@@ -119,6 +119,10 @@
     });
   }
 
+  function episodeItem(item, picked) {
+    return {...item, id: 'vidsrc-' + picked.id, format: 'S' + picked.season + ' E' + picked.number, episodeInfo: picked};
+  }
+
   function watchEpisode(item, picked) {
     const id = item.vidsrc.id;
     if (!validId(id) || !positive(picked.season) || !positive(picked.number)) {
@@ -126,9 +130,7 @@
     }
     return info('tv', id, picked).then(data => {
       if (!data) throw new Error('VidSrc doesn’t have this episode. Try another episode or source.');
-      return Object.assign({}, item, {
-        id: 'vidsrc-' + picked.id, format: 'S' + picked.season + ' E' + picked.number, episodeInfo: picked
-      });
+      return episodeItem(item, picked);
     });
   }
 
@@ -143,5 +145,5 @@
     return '';
   }
 
-  window.ZukiBoxVidSrc = {warmup, match, episodes, watchEpisode, playerPath};
+  window.ZukiBoxVidSrc = {warmup, match, episodes, watchEpisode, episodeItem, playerPath};
 })();

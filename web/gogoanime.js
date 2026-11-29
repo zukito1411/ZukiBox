@@ -113,7 +113,7 @@
   }
 
   function watchEpisode(item, episode, audio) {
-    return {...item, id: item.id + '-episode-' + episode.number, episodeInfo: episode, gogoAudio: audio};
+    return {...item, id: item.id.split('-episode-')[0] + '-episode-' + episode.number, episodeInfo: episode, gogoAudio: audio};
   }
 
   function playerPath(item) {

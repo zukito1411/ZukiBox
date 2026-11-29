@@ -16,6 +16,8 @@ Playback availability depends on the provider and region. ZukiBox prefers VidSrc
 
 On Android, the Anime tab and title search use the public catalog at `gogoanimes.org`. Open **Episodes** to choose an episode inside ZukiBox. Long series have episode ranges, and **Subbed** or **Dubbed** is available when the provider lists both. The selected episode opens in a full-screen player view. Press **Back** to return to the episode picker.
 
+When VidSrc or Gogoanime reports the end of an episode, **Next episode** appears if the catalog lists another episode. Press OK on the remote or tap the button to continue in the same player.
+
 VidSrc manages resolution in its own gear menu. When ZukiBox plays a direct stream, selecting a resolution keeps it fixed during recovery. Choose **Auto** to let ZukiBox switch resolutions. Account prompts, premium links, and streams requiring custom request headers are filtered out of direct sources.
 
 On Android, the supplied HdHub preset can also play verified public Matroska video links in the native player. ZukiBox checks the file format before offering it, prefers H.264 for those sources, and tries another file if playback fails. Native playback depends on the TV's supported codecs.

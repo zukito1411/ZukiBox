@@ -1022,6 +1022,13 @@
       }
       const selection = gogo ? gogoEpisodeControls(list.parentElement, episodes, perPage, result.audio, showPage) : null;
       showPage(0);
+      function episodeFocus(episode) {
+        const index = episodes.indexOf(episode);
+        if (!list.isConnected || index < 0) return null;
+        const range = list.parentElement.querySelector('[data-episode-ranges] [data-page="' + Math.floor(index / perPage) + '"]');
+        if (range) range.click();
+        return focusAnchor(list.querySelector('[data-episode="' + index + '"]'));
+      }
       list.addEventListener('click', event => {
         const button = event.target.closest('[data-episode]');
         if (!button || list.dataset.checking) return;
@@ -1039,7 +1046,7 @@
             status.textContent = '';
             focus(button, false);
           }
-          playItem(video);
+          playItem(video, episodes, episodeFocus);
         }).catch(error => {
           if (list.isConnected) status.textContent = error.message;
         }).then(() => { delete list.dataset.checking; });
@@ -1085,14 +1092,33 @@
     return Object.assign({}, collection.episodes[index].item, {collectionId: collection.id, episodeIndex: index});
   }
 
-  function playItem(item) {
+  function providerPath(item) {
+    return androidClient && (item.gogoanime ? gogoanime.playerPath(item) : vidsrc.playerPath(item));
+  }
+
+  function playItem(item, episodes, episodeFocus) {
     if (!item.vidsrc && !item.gogoanime) { openModal('player', item); return; }
     if (androidClient && item.gogoanime && !item.episodeInfo) { openModal('episodes', item); return; }
-    const path = androidClient && (item.gogoanime ? gogoanime.playerPath(item) : vidsrc.playerPath(item));
+    const path = providerPath(item);
     if (path) {
-      providerSelection = {item, focus: focusAnchor()};
+      const selection = {item, episodes: episodes || (item.episodeInfo ? null : []), episodeFocus, focus: focusAnchor()};
+      providerSelection = selection;
+      if (!episodes && item.episodeInfo) {
+        const available = item.gogoanime ? addons.limited(signal => gogoanime.episodeList(item, signal), 11000)
+          .then(result => result.episodes) : addons.indexedEpisodes(item);
+        available.then(list => { selection.episodes = list; }).catch(() => { selection.episodes = []; });
+      }
       location.assign(path);
     }
+  }
+
+  function followingProviderEpisode() {
+    const selection = providerSelection;
+    const current = selection && selection.item.episodeInfo;
+    if (!current || !selection.episodes) return null;
+    const index = selection.episodes.findIndex(episode => String(episode.number) === String(current.number) &&
+      Number(episode.season || 0) === Number(current.season || 0));
+    return index >= 0 ? selection.episodes[index + 1] || null : null;
   }
 
   function showCountries() {
@@ -2195,10 +2221,24 @@
     back: goBack,
     wake: revealControls,
     restoreFocus: () => restoreFocus(lastFocus),
+    hasNextProviderEpisode: () => providerSelection && providerSelection.episodes === null ? null : Boolean(followingProviderEpisode()),
+    takeNextProviderEpisode() {
+      const episode = followingProviderEpisode();
+      if (!episode) return null;
+      const selection = providerSelection;
+      const item = selection.item.gogoanime ? gogoanime.watchEpisode(selection.item, episode, selection.item.gogoAudio) :
+        vidsrc.episodeItem(selection.item, episode);
+      const path = providerPath(item);
+      if (!path) return null;
+      selection.item = item;
+      indexed.set(item.id, item);
+      if (selection.episodeFocus) selection.focus = selection.episodeFocus(episode) || selection.focus;
+      return {path};
+    },
     providerClosed(useAlternate, position, duration) {
       const selection = providerSelection;
       providerSelection = null;
-      restoreFocus(selection && selection.focus || lastFocus);
+      restoreFocus(selection && selection.focus || lastFocus, Boolean(selection && selection.episodeFocus));
       if (useAlternate && selection) {
         if (position > 0 && position < duration) saveProgress(selection.item, position, duration);
         openModal('player', selection.item);

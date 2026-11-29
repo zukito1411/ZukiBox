@@ -2,7 +2,8 @@
   'use strict';
 
   const origin = 'https://vidsrc.sh';
-  const route = new URLSearchParams(location.search).get('video') || '';
+  const params = new URLSearchParams(location.search);
+  const route = params.get('video') || '';
   const video = /^\/(movie\/(tt\d{7,12})|tv\/(tt\d{7,12})\/(\d{1,5})\/(\d{1,5}))$/.exec(route);
   const get = id => document.getElementById(id);
   const stage = get('stage');
@@ -27,7 +28,8 @@
   let loadRetries = 0;
   let retryingLoad = false;
   let playbackTimer;
-  let playRequested = false;
+  let startingEpisode = Boolean(video && video[3] && params.get('startEpisode') === '1');
+  let playRequested = startingEpisode;
   let suspended = false;
   let leaving = false;
   let blocked = false;
@@ -171,6 +173,7 @@
   }
 
   function pausePlayback() {
+    startingEpisode = false;
     playRequested = false;
     clearTimeout(playbackTimer);
     reconnectStatus.textContent = '';
@@ -209,7 +212,8 @@
     source.disabled = false;
     clearTimeout(loadTimer);
     if (status !== 'seeked') playing = status === 'playing';
-    if (status !== 'seeked') playRequested = playing;
+    if (status === 'playing' || status === 'completed') startingEpisode = false;
+    if (status !== 'seeked') playRequested = playing || startingEpisode;
     const justStarted = playing && !started;
     started = started || playing;
     play.hidden = false;
@@ -220,7 +224,7 @@
       if (playing) {
         loadRetries = 0;
         watchPlayback(30000);
-      } else clearTimeout(playbackTimer);
+      } else if (!startingEpisode) clearTimeout(playbackTimer);
     }
     play.textContent = playing ? 'Pause' : 'Play';
     if (Number.isFinite(length) && length > 0) duration = length;
@@ -228,6 +232,14 @@
     syncTimeline();
     if (justStarted) useSourceControls();
     else if (!usingSourceControls && (first || wasPlaying !== playing)) controls.show();
+    if (first && startingEpisode && !suspended) {
+      useSourceControls();
+      waitForStart();
+      send('play');
+    }
+    if (video[3] && (status === 'completed' || status === 'playing')) {
+      window.ZukiBoxEpisodeEnded(status === 'completed');
+    }
   });
 
   window.addEventListener('blur', () => {
@@ -336,7 +348,7 @@
     takeAction() {
       const action = pendingAction;
       pendingAction = null;
-      return action;
+      return action && action.name === 'play' && playing ? null : action;
     }
   };
   document.addEventListener('keydown', event => {

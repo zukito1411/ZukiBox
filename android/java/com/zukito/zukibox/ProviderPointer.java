@@ -61,6 +61,14 @@ final class ProviderPointer extends View {
         reveal(target);
     }
 
+    boolean isOver(View control) {
+        if (getVisibility() != VISIBLE || !control.isShown()) return false;
+        float centerX = x * getWidth();
+        float centerY = y * getHeight();
+        return centerX >= control.getLeft() && centerX < control.getRight()
+                && centerY >= control.getTop() && centerY < control.getBottom();
+    }
+
     void reveal(View target) {
         if (!available(target)) return;
         if (hovered != target) {
