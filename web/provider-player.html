@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src https://vidsrc.sh; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>ZukiBox player</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="player-controls.js"></script>
+  <script defer src="provider-player.js"></script>
+</head>
+<body class="provider-page">
+  <main class="overlay expanded">
+    <section class="player-shell" id="stage" tabindex="-1" aria-label="ZukiBox player">
+      <div class="player-frame">
+        <iframe id="source" title="VidSrc player" tabindex="-1" sandbox="allow-scripts allow-same-origin allow-forms allow-presentation" allow="autoplay; fullscreen" allowfullscreen></iframe>
+      </div>
+      <div class="dialog-head" data-player-chrome>
+        <button class="action close" id="back">Back to ZukiBox</button>
+      </div>
+      <div class="player-bottom" data-player-chrome>
+        <p id="status" class="player-message" role="status"></p>
+        <div class="player-timeline" id="timeline" hidden>
+          <time id="position">0:00</time>
+          <input id="seek" type="range" min="0" max="1" value="0" step="1" aria-label="Video position">
+          <time id="duration">0:00</time>
+        </div>
+        <div class="actions player-tools">
+          <button class="action primary" id="play" hidden>Play</button>
+          <button class="action" id="rewind" hidden>−10 sec</button>
+          <button class="action" id="forward" hidden>+10 sec</button>
+          <button class="action" id="source-controls">Source controls</button>
+          <button class="action" id="retry" hidden>Try again</button>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

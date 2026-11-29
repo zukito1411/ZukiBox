@@ -7,6 +7,7 @@
   const vidsrc = window.ZukiBoxVidSrc;
   const tv = window.ZukiBoxTV;
   const sources = window.ZukiBoxSources;
+  const playerControls = window.ZukiBoxPlayerControls;
   const androidClient = location.hostname === 'appassets.androidplatform.net';
   if (androidClient) vidsrc.warmup();
   const browse = document.getElementById('browse');
@@ -20,6 +21,10 @@
   const colors = [['#31646d','#15282d'],['#78594a','#392324'],['#58577c','#20213a'],['#31683c','#182b23']];
   const navQuery = 'button:not(:disabled), a[href], input:not(:disabled), [tabindex="0"]';
   const data = load();
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const featured = {
+    id: '', rankings: [], indexed: [], titles: [], timer: null, paused: reducedMotion.matches, promoted: false
+  };
   const state = {
     tab: 'home', query: '', filter: 'all', results: [], keyboard: false, searchStatus: '', searchBusy: false,
     searchJob: null, searchTimer: null, player: null, returnFocus: null, modal: '', refreshOnClose: false,
@@ -162,9 +167,9 @@
   function categoryItems(tab) {
     return combinedCatalog().filter(item => item.category === tab && item.kind !== 'live');
   }
-  function combinedCatalog() {
+  function combinedCatalog(extra = []) {
     const automatic = Object.values(state.automatic).reduce((all, items) => all.concat(items), []);
-    const all = state.addonCatalog.concat(automatic, catalog.titles, state.library.movies || [], state.library.cartoons || []);
+    const all = state.addonCatalog.concat(automatic, catalog.titles, state.library.movies || [], state.library.cartoons || [], extra);
     return mergeResults(all.filter(item => item.kind !== 'external'));
   }
   function catalogShelves() {
@@ -173,14 +178,126 @@
       shelf('Free cartoons', categoryItems('cartoons').slice(0, 18), 'cartoons') +
       shelf('Free TV series', categoryItems('shows').slice(0, 18), 'series');
   }
+
+  function featuredTitles() {
+    const selected = [];
+    const seen = new Set();
+    function add(item, entry) {
+      if (!item || seen.has(item.id) || selected.length >= 7) return;
+      seen.add(item.id);
+      selected.push(entry ? {...item, background: entry.background || item.background, featuredPopular: true} : item);
+    }
+    if (featured.rankings.length) {
+      const available = combinedCatalog(featured.indexed);
+      const byImdb = new Map(available.map(item => [playback.externalImdb(item), item]));
+      const byTitle = new Map(available.map(item => [catalog.norm(item.title) + '/' + item.year, item]));
+      featured.rankings.forEach(entry => {
+        const match = byImdb.get(entry.key) || (entry.year && byTitle.get(catalog.norm(entry.title) + '/' + entry.year));
+        add(match, entry);
+      });
+    }
+    ['yt-eRsGyueVLvQ', 'yt-OHOpb2fS-cM', 'yt-1EBKSwYWVSw', 'yt-Ib2Fm4CxY7U', 'yt-UQ7ZE-mGu6c', 'yt-aqz-KE-bpKQ']
+      .map(id => catalog.titles.find(item => item.id === id)).forEach(item => add(item));
+    return selected;
+  }
+
+  function loadFeatured() {
+    addons.limited(async signal => {
+      featured.rankings = await addons.popular(signal);
+      updateFeatured();
+      if (androidClient && featured.rankings.length) {
+        featured.indexed = await vidsrc.match(featured.rankings, signal);
+        if (!signal || !signal.aborted) updateFeatured();
+      }
+    }, 10000).catch(() => {});
+  }
+
+  function scheduleFeatured() {
+    clearTimeout(featured.timer);
+    const hero = document.getElementById('featured');
+    if (!hero || featured.paused || document.hidden || state.modal || hero.contains(document.activeElement) ||
+        featured.titles.length < 2) return;
+    featured.timer = setTimeout(() => updateFeatured(1), 8500);
+  }
+
+  function updateFeatured(direction) {
+    const hero = document.getElementById('featured');
+    if (!hero) return;
+    if (!direction || !featured.titles.length) featured.titles = featuredTitles();
+    let current = featured.titles.findIndex(item => item.id === featured.id);
+    if (!direction && (state.modal || hero.contains(document.activeElement)) && hero.dataset.title) return;
+    if (!direction && !featured.promoted && featured.titles[0] && featured.titles[0].featuredPopular) {
+      featured.promoted = true;
+      current = 0;
+    }
+    const length = featured.titles.length;
+    const index = current < 0 ? (direction === -1 ? length - 1 : 0) : (current + (direction || 0) + length) % length;
+    const item = featured.titles[index];
+    if (!item) return;
+    const initial = !hero.dataset.title;
+    const key = item.id + '/' + Boolean(item.featuredPopular);
+    if (hero.dataset.title !== key) {
+      featured.id = item.id;
+      hero.dataset.title = key;
+      indexed.set(item.id, item);
+      const copy = hero.querySelector('.hero-content');
+      const category = item.category === 'shows' ? 'series' : item.category === 'movies' ? 'movie' : item.category;
+      copy.innerHTML = '<p class="kicker">' + (item.featuredPopular ? 'Popular now' : 'Featured') + ' · ' + esc(category) +
+        '</p><h1 id="featured-title">' + esc(item.title) + '</h1>' + metaLine(item, true) +
+        (item.description ? '<p class="hero-description">' + esc(item.description) + '</p>' : '') +
+        '<div class="actions">' + playButton(item) + action('Details', 'detail', '', item) + '</div>';
+      if (!initial && !reducedMotion.matches && typeof copy.animate === 'function') {
+        copy.getAnimations && copy.getAnimations().forEach(animation => animation.cancel());
+        copy.animate([{opacity: .35, transform: 'translateY(5px)'}, {opacity: 1, transform: 'translateY(0)'}],
+          {duration: 330, easing: 'ease-out'});
+      }
+      crossfade(hero, item, key);
+    }
+    const toggle = hero.querySelector('[data-action="featured-pause"]');
+    toggle.textContent = featured.paused ? '▶' : 'Ⅱ';
+    toggle.setAttribute('aria-label', featured.paused ? 'Start featured rotation' : 'Pause featured rotation');
+    if (direction && hero.contains(document.activeElement)) announcement.textContent = item.title;
+    scheduleFeatured();
+  }
+
+  function crossfade(hero, item, key) {
+    const images = Array.from(hero.querySelectorAll('.hero-image img'));
+    const active = images.find(image => image.classList.contains('art-active'));
+    const next = images.find(image => image !== active);
+    const artwork = item.id === 'yt-eRsGyueVLvQ' ? ['assets/scene.webp'] :
+      [...new Set([https(item.background), https(item.image)].filter(Boolean))];
+    function load(index) {
+      if (hero.dataset.title !== key || !hero.isConnected) return;
+      const url = artwork[index];
+      if (!url) {
+        if (active) active.classList.remove('art-active');
+        return;
+      }
+      const reveal = () => {
+        if (hero.dataset.title !== key || !hero.isConnected) return;
+        next.classList.add('art-active');
+        if (active) active.classList.remove('art-active');
+      };
+      if (next.src === new URL(url, location.href).href && next.complete && next.naturalWidth) {
+        reveal();
+        return;
+      }
+      next.onload = reveal;
+      next.onerror = () => load(index + 1);
+      next.src = url;
+    }
+    load(0);
+  }
+
   function renderHome() {
-    const hero = catalog.titles[0];
     const watching = Object.values(data.progress).filter(record => record && record.item && resumable(record.item) && (!record.item.addon || installedAddon(record.item)))
       .sort((a, b) => b.updated - a.updated).map(record => record.item);
-    return '<section class="hero"><div class="hero-image"></div><div class="hero-copy">' +
-      '<p class="kicker">Featured open film</p><h1>' + esc(hero.title) + '</h1>' +
-      metaLine(hero, true) + '<p class="hero-description">' + esc(hero.description) + '</p><div class="actions">' +
-      playButton(hero) + action('Details', 'detail', '', hero) + '</div></div></section>' +
+    return '<section class="hero" id="featured" aria-label="Featured titles"><div class="hero-image" aria-hidden="true">' +
+      '<img alt="" decoding="async"><img alt="" decoding="async"></div><div class="hero-copy"><div class="hero-content"></div>' +
+      '<div class="featured-controls" role="group" aria-label="Featured titles controls">' +
+      '<button data-action="featured-prev" aria-label="Previous featured title">‹</button>' +
+      '<button data-action="featured-next" aria-label="Next featured title">›</button>' +
+      '<button data-action="featured-pause"></button></div></div></section>' +
       '<div class="shelves">' + shelf('Continue watching', watching.slice(0, 12)) +
       shelf('Open movie library', catalog.titles.filter(item => item.kind === 'archive' || item.kind === 'file').slice(0, 12)) +
       '<div id="home-catalog" class="shelves">' + catalogShelves() + '</div></div>';
@@ -287,12 +404,16 @@
         '<p class="empty">No add-ons installed.</p>') + '</section></div>';
   }
   function render() {
+    clearTimeout(featured.timer);
     const tabs = navbar.querySelectorAll('.tabs button, .tools button');
     Array.from(tabs).forEach(button => {
       if (button.dataset.tab === state.tab) button.setAttribute('aria-current', 'page');
       else button.removeAttribute('aria-current');
     });
-    if (state.tab === 'home') browse.innerHTML = renderHome();
+    if (state.tab === 'home') {
+      browse.innerHTML = renderHome();
+      updateFeatured();
+    }
     else if (state.tab === 'saved') browse.innerHTML = renderSaved();
     else if (state.tab === 'addons') browse.innerHTML = renderAddons();
     else if (state.tab === 'shows') browse.innerHTML = renderTV();
@@ -466,6 +587,7 @@
       categoryGrid(state.tab === 'series' ? 'shows' : state.tab);
     Array.from(panel.querySelectorAll('.rail')).forEach((rail, index) => { rail.scrollLeft = rails[index] || 0; });
     wireImages(panel);
+    if (state.tab === 'home') updateFeatured();
     if (key) focus(Array.from(panel.querySelectorAll('[data-action]')).find(node => actionKey(node) === key), false);
   }
 
@@ -589,6 +711,7 @@
     if (tab === 'shows') loadChannels();
   }
   function openModal(kind, item, fromHistory) {
+    clearTimeout(featured.timer);
     if (!fromHistory) history.pushState({zukiboxTab: state.tab, modal: kind, itemId: item && item.id}, '', location.href);
     if (!state.modal) {
       const active = document.activeElement;
@@ -634,6 +757,7 @@
     }
     focus(match || navbar.querySelector('[aria-current]'));
     state.returnFocus = null;
+    scheduleFeatured();
   }
   function actionKey(element) {
     if (!element || !element.dataset.action) return '';
@@ -736,9 +860,12 @@
     cleanupPlayer();
     const collection = item.collectionId && indexed.get(item.collectionId);
     const nextEpisode = collection && collection.episodes[item.episodeIndex + 1] || item.episodeInfo && installedAddon(item);
-    overlay.innerHTML = '<section class="dialog player-shell" role="dialog" aria-modal="true" aria-labelledby="dialog-title">' +
-      '<div class="dialog-head"><div><p class="kicker" id="playing-source">' + esc(item.provider) + '</p><h2 id="dialog-title">' + esc(item.title) + '</h2></div>' +
-      closeButton() + '</div><div id="player-frame" class="player-frame"></div>' +
+    overlay.innerHTML = '<section class="dialog player-shell" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="dialog-title">' +
+      '<div class="dialog-head" data-player-chrome><div><p class="kicker" id="playing-source">' + esc(item.provider) +
+      '</p><h2 id="dialog-title">' + esc(item.title) + '</h2></div>' +
+      '<button class="action close" data-action="close">Back to ZukiBox</button></div>' +
+      '<div id="player-frame" class="player-frame"></div><div class="player-bottom" data-player-chrome>' +
+      '<p id="player-message" class="player-message" role="status">Loading video…</p>' +
       (item.kind === 'live' ? '' : '<div class="player-timeline"><time id="playing-time">0:00</time>' +
         '<input id="player-seek" type="range" min="0" max="1" value="0" step="1" aria-label="Video position" disabled>' +
         '<time id="playing-duration">0:00</time></div>') +
@@ -749,8 +876,7 @@
       '<button class="action" data-action="quality" aria-expanded="false" aria-controls="quality-choices" hidden>Quality · Auto</button>' +
       '<button class="action" data-action="skip-intro" hidden>Skip intro</button>' +
       '<button class="action" data-action="skip-outro" hidden>Skip outro</button>' +
-      '</div><div class="actions quality-choices" id="quality-choices" hidden></div>' +
-      '<p id="player-message" class="player-message" role="status">Loading video…</p></section>';
+      '</div><div class="actions quality-choices" id="quality-choices" hidden></div></div></section>';
     const frame = document.getElementById('player-frame');
     const player = {
       item, frame, control: null, timer: null, waiting: null, triedYoutube: false, video: null, sourceIndex: 0,
@@ -759,7 +885,12 @@
       controller: typeof AbortController === 'function' ? new AbortController() : null
     };
     state.player = player;
-    focus(overlay.querySelector('[data-action="toggle-play"]'), false);
+    const play = overlay.querySelector('[data-action="toggle-play"]');
+    player.chrome = playerControls.mount(overlay.querySelector('.player-shell'), play,
+      () => state.player === player && player.playing && !player.scrubbing && document.getElementById('quality-choices').hidden &&
+        !document.getElementById('player-message').textContent);
+    if (androidClient) setExpanded(true);
+    focus(play, false);
     if (item.kind === 'archive' || item.kind === 'blender') {
       const signal = player.controller && player.controller.signal || undefined;
       let pending = true;
@@ -838,7 +969,6 @@
     if (!stream.native) { openVideo(player, stream.url); return; }
     if (!androidClient) { playerMessage('This file needs the Android player.'); return; }
     releaseVideo(player);
-    if (overlay.classList.contains('expanded')) collapsePlayer();
     const options = [stream, ...player.streams.filter(source => source.native && source.url !== stream.url &&
       !player.failedStreams.has(source.url))];
     const start = Number.isFinite(player.resumeAt) ? player.resumeAt : resumePoint(player.item);
@@ -846,6 +976,7 @@
     player.nativeAttempt = null;
     nativeMetadata = null;
     nativeRequest = {
+      title: player.item.title,
       start: Math.round(start * 1000),
       englishCaptions: data.englishCaptions,
       sources: options.map(source => ({
@@ -897,7 +1028,10 @@
   }
   function playerMessage(message) {
     const field = document.getElementById('player-message');
-    if (field) field.textContent = message;
+    if (field && field.textContent !== message) {
+      field.textContent = message;
+      revealControls();
+    }
   }
   function updatePlayButton(isPlaying) {
     const button = overlay.querySelector('[data-action="toggle-play"]');
@@ -1355,7 +1489,7 @@
     if (overlay.classList.contains('expanded')) collapsePlayer();
     clearInterval(player.timer);
     clearInterval(player.timelineTimer);
-    clearTimeout(player.controlsTimer);
+    player.chrome.dispose();
     if (player.controller) player.controller.abort();
     releaseVideo(player);
     if (player.youtube) player.youtube.destroy();
@@ -1382,6 +1516,12 @@
   function move(direction) {
     const options = candidates();
     const active = document.activeElement;
+    const featuredAction = direction === 'down' && state.tab === 'home' && !state.modal && navbar.contains(active) &&
+      browse.querySelector('.hero .primary');
+    if (featuredAction) {
+      focus(featuredAction);
+      return;
+    }
     if (!options.includes(active)) {
       const fallback = state.modal ? options[0] : browse.querySelector('.hero .primary') || navbar.querySelector('[aria-current]');
       focus(fallback);
@@ -1456,16 +1596,7 @@
     revealControls();
   }
   function revealControls() {
-    overlay.classList.remove('controls-hidden');
-    const player = state.player;
-    if (!player) return;
-    clearTimeout(player.controlsTimer);
-    if (!overlay.classList.contains('expanded') || !player.playing) return;
-    player.controlsTimer = setTimeout(() => {
-      if (state.player === player && player.playing && !player.scrubbing && document.getElementById('quality-choices').hidden) {
-        overlay.classList.add('controls-hidden');
-      }
-    }, 4500);
+    return Boolean(state.player && state.player.chrome.show());
   }
   function collapsePlayer() {
     setExpanded(false);
@@ -1481,6 +1612,7 @@
     const player = overlay.querySelector('.player-shell');
     if (!player) return;
     setExpanded(true);
+    if (androidClient) return;
     const request = player.requestFullscreen || player.webkitRequestFullscreen;
     if (request) {
       try { Promise.resolve(request.call(player)).catch(() => {}); } catch (_) { /* Keep the viewport fallback. */ }
@@ -1488,7 +1620,11 @@
   }
 
   function goBack() {
-    if (overlay.classList.contains('expanded')) {
+    const quality = state.player && document.getElementById('quality-choices');
+    if (quality && !quality.hidden) {
+      overlay.querySelector('[data-action="quality"]').click();
+      focus(overlay.querySelector('[data-action="quality"]'), false);
+    } else if (!androidClient && overlay.classList.contains('expanded')) {
       collapsePlayer();
     } else if (state.modal) {
       closeModal(false);
@@ -1503,8 +1639,29 @@
 
   const arrows = {ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', 37: 'left', 38: 'up', 39: 'right', 40: 'down'};
 
+  function playerKey(key, repeat) {
+    const player = state.player;
+    if (!player) return false;
+    if (key === 'Menu' || key === 'ContextMenu') return true;
+    if (key === 'Captions') {
+      const button = overlay.querySelector('[data-action="captions"]');
+      if (!repeat && !button.hidden) button.click();
+      return true;
+    }
+    if (!player.control) return false;
+    switch (key) {
+      case 'MediaFastForward': seekBy(10); return true;
+      case 'MediaRewind': seekBy(-10); return true;
+      case 'MediaPlayPause': if (!repeat) player.control.toggle(); return true;
+      case 'MediaPlay': player.control.play(); return true;
+      case 'MediaPause': player.control.pause(); return true;
+      default: return false;
+    }
+  }
+
   window.ZukiBoxRemote = {
     back: goBack,
+    wake: revealControls,
     takeNativeRequest() {
       const request = nativeRequest;
       nativeRequest = null;
@@ -1518,9 +1675,8 @@
     nativePrepared,
     nativeClosed,
     key(key, repeat) {
-      const hidden = overlay.classList.contains('controls-hidden');
-      if (state.player) revealControls();
-      if (hidden && key === 'Enter') return;
+      const hidden = revealControls();
+      if (playerKey(key, repeat) || hidden && (arrows[key] || key === 'Enter')) return;
       const active = document.activeElement;
       const input = active && active.tagName === 'INPUT';
       const range = input && active.type === 'range';
@@ -1538,10 +1694,6 @@
         else if (input) scheduleSearch(active.value, true);
         else if (active && (active.tagName === 'BUTTON' || active.tagName === 'A')) active.click();
         else focus(browse.querySelector('.hero .primary') || navbar.querySelector('[aria-current]'));
-      } else if (state.player && state.player.control) {
-        if (key === 'MediaPlayPause' && !repeat) state.player.control.toggle();
-        else if (key === 'MediaPlay') state.player.control.play();
-        else if (key === 'MediaPause') state.player.control.pause();
       }
     },
     pause() {
@@ -1565,6 +1717,14 @@
     const item = button.dataset.id && indexed.get(button.dataset.id);
     switch (button.dataset.action) {
       case 'tab': go(button.dataset.tab); break;
+      case 'featured-prev': updateFeatured(-1); break;
+      case 'featured-next': updateFeatured(1); break;
+      case 'featured-pause':
+        featured.paused = !featured.paused;
+        button.textContent = featured.paused ? '▶' : 'Ⅱ';
+        button.setAttribute('aria-label', featured.paused ? 'Start featured rotation' : 'Pause featured rotation');
+        scheduleFeatured();
+        break;
       case 'manage-addons': closeModal(true); go('addons'); break;
       case 'home': go('home'); break;
       case 'detail': if (item) openModal('detail', item); break;
@@ -1635,6 +1795,7 @@
       }
       case 'fullscreen': toggleFullscreen(); break;
     }
+    if (state.player) revealControls();
   });
   browse.addEventListener('input', event => {
     if (event.target.id === 'search-input') scheduleSearch(event.target.value, false);
@@ -1667,16 +1828,18 @@
     player.scrubbing = false;
     player.control.seek(Number(player.seek.value));
     syncTimeline(player);
+    revealControls();
   }
   document.addEventListener('pointerup', finishScrub);
   document.addEventListener('pointercancel', finishScrub);
-  overlay.addEventListener('pointermove', () => { if (state.player) revealControls(); });
+  overlay.addEventListener('pointermove', () => revealControls());
   document.addEventListener('keydown', event => {
     const key = event.key;
     const code = event.keyCode;
-    const hidden = overlay.classList.contains('controls-hidden');
-    if (state.player) revealControls();
-    if (hidden && (key === 'Enter' || key === 'Accept' || key === 'Select' || code === 13 || code === 23)) {
+    const select = key === 'Enter' || key === 'Accept' || key === 'Select' || code === 13 || code === 23;
+    const hidden = revealControls();
+    if (playerKey(code === 179 ? 'MediaPlayPause' : key, event.repeat) ||
+        hidden && (arrows[key] || arrows[code] || select)) {
       event.preventDefault();
       return;
     }
@@ -1695,9 +1858,7 @@
       move(direction);
     } else if (key === 'Escape' || key === 'Backspace' && !input || key === 'BrowserBack' || key === 'GoBack' || code === 461 || code === 10009) {
       if (goBack()) event.preventDefault();
-    } else if (key === 'MediaPlayPause' || code === 179) {
-      if (state.player && state.player.control) { event.preventDefault(); state.player.control.toggle(); }
-    } else if (key === 'Enter' || key === 'Accept' || key === 'Select' || code === 13 || code === 23) {
+    } else if (select) {
       if (range && state.player && state.player.control) {
         event.preventDefault();
         if (!event.repeat) state.player.control.toggle();
@@ -1726,6 +1887,9 @@
     if (route.zukiboxTab !== state.tab) go(route.zukiboxTab, true);
   });
   window.addEventListener('pagehide', () => remember(state.player));
+  document.addEventListener('visibilitychange', scheduleFeatured);
+  browse.addEventListener('focusin', scheduleFeatured);
+  browse.addEventListener('focusout', () => setTimeout(scheduleFeatured, 0));
 
   data.saved.forEach(item => indexed.set(item.id, item));
   const requestedTab = location.hash.slice(1);
@@ -1733,6 +1897,7 @@
   history.replaceState({zukiboxTab: state.tab}, '', location.href);
   if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
   render();
+  loadFeatured();
   loadLibraries();
   reloadAddons();
   tv.loadRegions().then(() => {
@@ -1743,7 +1908,7 @@
   });
   const androidApp = location.hostname === 'appassets.androidplatform.net';
   if (androidApp || matchMedia('(min-width: 800px)').matches) {
-    focus(browse.querySelector('.hero .primary') || navbar.querySelector('[aria-current]'), false);
+    focus(navbar.querySelector('[aria-current]'), false);
   }
   if (!androidApp && 'serviceWorker' in navigator && location.protocol === 'https:') {
     navigator.serviceWorker.register('sw.js').catch(() => {});

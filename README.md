@@ -4,17 +4,19 @@ ZukiBox is a remote-friendly streaming app for Android TV and Google TV. Use the
 
 [Download the latest Android TV APK](https://github.com/zukito1411/ZukiBox/releases/latest/download/ZukiBox.apk)
 
+Home rotates through available popular movies and series with a crossfade between backdrops. Use the arrow buttons to change the featured title or pause the rotation. Rotation waits while the remote focus is on the featured title.
+
 The built-in catalog combines public Nuvio/Stremio-compatible manifests and open media libraries. PlavioHD and Animee's public Original Audio preset are checked automatically, and AnimePahe is queried when you search. Nuvio Catalog supplies international movie and series metadata, and ZukiBox only lists those results if a stream provider returns a compatible video. Stream links refresh when you start watching. The other sources include Internet Archive, Wikimedia Commons, NASA+, Blender Studio, and publisher feeds.
 
 ZukiBox also reads MovieBox's public discovery feed. It matches those listings by title, format, and release year before checking available stream providers. On Android, the catalog also matches Cinemeta and Nuvio listings against VidSrc's movie and series indexes. Playable sources for the same title appear together on its detail page.
 
 Use **K-drama**, **horror movies**, or **romance anime** to search by country, genre, or media category. **Netflix shows** and **Netflix movies** use Nuvio's Netflix listings and look for available streams. Search matches titles and alternate names and excludes trailers and promotional material.
 
-Playback availability depends on the provider and region. Direct streams use the in-app MP4 and HLS player. On Android, VidSrc opens in its own player view inside ZukiBox. Choose an episode and then select Play in the player. Press Back to return to the catalog. Account prompts, premium links, and streams requiring custom request headers are filtered out of direct sources.
+Playback availability depends on the provider and region. Direct streams use the in-app MP4 and HLS player. On Android, VidSrc opens in its own player view inside ZukiBox. Open **Source controls** to start playback or change settings the embed provides. Use Menu to return to ZukiBox's controls and Back to return to the catalog. Account prompts, premium links, and streams requiring custom request headers are filtered out of direct sources.
 
 On Android, the supplied HdHub preset can also play verified public Matroska video links in the native player. ZukiBox checks the file format before offering it, prefers H.264 for those sources, and tries another file if playback fails. Native playback depends on the TV's supported codecs.
 
-The in-app player starts with English captions enabled when available. It uses captions provided by streams, add-ons, and OpenSubtitles. Focus the timeline and press Left or Right to seek by ten seconds, or drag the timeline on touch screens. **Quality** offers the resolutions published by the stream. Auto uses the HLS player's adaptive quality selection when available. Intro and outro buttons appear when AniSkip or SkipDB supplies matching timings. Full-screen controls reappear when you use the remote or touch the screen.
+The in-app player starts with English captions enabled when available. It uses captions provided by streams, add-ons, and OpenSubtitles. Focus the timeline and press Left or Right to seek by ten seconds, or drag the timeline on touch screens. **Quality** offers the resolutions published by the stream. Auto uses the HLS player's adaptive quality selection when available. Intro and outro buttons appear when AniSkip or SkipDB supplies matching timings. All ZukiBox player controls, including **Back to ZukiBox**, hide after five seconds of playback without input. Press a direction, OK, or Menu to bring them back, or touch the screen.
 
 **Series** groups videos by show when the source identifies the series. Open an episode list to watch or use **Next episode** in the player. Run `python3 scripts/refresh-official-catalog.py` to refresh the public feed metadata bundled with the browser and Android builds.
 

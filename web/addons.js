@@ -170,6 +170,7 @@
     return {
       key: item.id, type, title, searchTitles, year: year ? year[0] : '',
       category: categoryFor(type, item, addon), country: describe(item.country, 100), image: item.poster || item.background,
+      background: item.background,
       description: describe(item.description, 520), genres, genre: genres.slice(0, 3).join(' · '),
       votes: Number.isFinite(votes) && votes > 0 ? votes : 0, videos: values(item.videos).slice(0, 600)
     };
@@ -270,6 +271,7 @@
       id: 'addon-' + addon.id + '-' + source.key + suffix, kind: live ? 'live' : 'file', title: source.title, year: source.year,
       searchTitles: source.searchTitles,
       category: source.category, country: source.country, description: source.description, genre: source.genre, image: source.image,
+      background: source.background,
       genres: source.genres, dramaSeries: source.dramaSeries, votes: source.votes, service: source.service,
       imdbId: source.imdbId || (/^tt\d+$/.test(source.key) ? source.key : ''),
       provider: addon.name, format, direct: streams[0].url, streams, addon: {url: addon.url, type: source.type, key: source.key},
@@ -383,6 +385,14 @@
           .filter(item => item && item.year && catalog.match(item, query)).slice(0, 24))
         .catch(() => [])
     )).then(pages => pages.flat());
+  }
+
+  function popular(signal) {
+    return Promise.all(imdbTypes.map(type => getJson(cinema + '/catalog/' + type + '/top.json', signal)
+      .then(data => values(data && data.metas).slice(0, 18).map(item => asTitle(item, type)).filter(Boolean))
+      .catch(() => []))).then(([movies, series]) =>
+      Array.from({length: Math.max(movies.length, series.length)}, (_, index) => [movies[index], series[index]])
+        .flat().filter(Boolean));
   }
 
   function referenceTitle(type, id, signal) {
@@ -553,6 +563,6 @@
     if (!chosen) return Promise.resolve([]);
     return getJson(endpoint(addon, 'subtitles', ...chosen), signal).then(data => values(data && data.subtitles)).catch(() => []);
   }
-  window.ZukiBoxAddons = {install, loadBuiltIns, loadSupplemental, hdhub, offers, find, findMovieBox, findIndexed, indexedEpisodes,
+  window.ZukiBoxAddons = {install, loadBuiltIns, loadSupplemental, hdhub, offers, find, findMovieBox, findIndexed, indexedEpisodes, popular,
     episodes, watchEpisode, refreshStreams, subtitles, limited};
 })();

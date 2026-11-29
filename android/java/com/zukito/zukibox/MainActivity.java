@@ -9,6 +9,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -20,9 +21,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.Button;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
 import android.widget.Toast;
 
 import org.json.JSONException;
@@ -37,14 +36,14 @@ import java.util.regex.Pattern;
 public final class MainActivity extends Activity {
     private static final String ASSET_HOST = "appassets.androidplatform.net";
     private static final String HOME = "https://" + ASSET_HOST + "/index.html";
-    private static final String VID_SRC_ORIGIN = "https://vidsrc.sh";
+    private static final String PLAYER_HOST = "player.zukibox.invalid";
     private static final Pattern PLAYER_ROUTE =
             Pattern.compile("/player/(movie/tt[0-9]{7,12}|tv/tt[0-9]{7,12}/[1-9][0-9]{0,4}/[1-9][0-9]{0,4})");
 
     private FrameLayout root;
     private WebView web;
     private WebView providerWeb;
-    private LinearLayout providerPanel;
+    private FrameLayout providerPanel;
     private NativeVideoPlayer nativePlayer;
     private OfficialCatalogFeeds officialFeeds;
     private View fullscreenView;
@@ -115,6 +114,11 @@ public final class MainActivity extends Activity {
 
     private static boolean isApp(Uri uri) {
         return "https".equals(uri.getScheme()) && ASSET_HOST.equals(uri.getHost())
+                && (uri.getPort() == -1 || uri.getPort() == 443);
+    }
+
+    private static boolean isPlayer(Uri uri) {
+        return "https".equals(uri.getScheme()) && PLAYER_HOST.equals(uri.getHost()) && uri.getUserInfo() == null
                 && (uri.getPort() == -1 || uri.getPort() == 443);
     }
 
@@ -190,7 +194,6 @@ public final class MainActivity extends Activity {
     @SuppressLint("SetJavaScriptEnabled")
     private void showProviderPlayer(String path) {
         if (providerWeb != null || nativePlayer != null || fullscreenView != null) return;
-        String embedUrl = VID_SRC_ORIGIN + "/embed" + path.substring("/player".length()) + "?autoplay=1&amp;ds_lang=en%2Ceng";
         providerWeb = new WebView(this);
         providerWeb.setBackgroundColor(Color.BLACK);
         WebSettings settings = providerWeb.getSettings();
@@ -211,43 +214,54 @@ public final class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
-                return request.isForMainFrame() || !"https".equals(uri.getScheme()) || isApp(uri);
+                if (request.isForMainFrame()) {
+                    if (view == providerWeb && isPlayer(uri) && "/exit".equals(uri.getEncodedPath())
+                            && uri.getQuery() == null && uri.getFragment() == null) view.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (view == providerWeb) closeProviderPlayer();
+                        }
+                    });
+                    return true;
+                }
+                return !"https".equals(uri.getScheme()) || isApp(uri) || isPlayer(uri);
             }
 
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                return isApp(request.getUrl()) ? missingAsset() : null;
+                Uri uri = request.getUrl();
+                if (isApp(uri)) return missingAsset();
+                if (!isPlayer(uri)) return null;
+                String path = uri.getEncodedPath();
+                if (!"GET".equals(request.getMethod()) || path == null) return missingAsset();
+                switch (path) {
+                    case "/provider-player.html": return request.isForMainFrame() ? openAsset(uri) : missingAsset();
+                    case "/provider-player.js":
+                    case "/player-controls.js":
+                    case "/style.css": return openAsset(uri);
+                    default: return missingAsset();
+                }
             }
         });
 
-        providerPanel = new LinearLayout(this);
-        providerPanel.setOrientation(LinearLayout.VERTICAL);
+        providerPanel = new FrameLayout(this);
         providerPanel.setBackgroundColor(Color.BLACK);
-        Button back = new Button(this);
-        back.setText("Back to ZukiBox");
-        back.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                closeProviderPlayer();
-            }
-        });
-        providerPanel.addView(back, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        providerPanel.addView(providerWeb, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        providerPanel.addView(providerWeb, matchParent());
         web.setVisibility(View.INVISIBLE);
         root.addView(providerPanel, matchParent());
         providerWeb.setFocusableInTouchMode(true);
+        providerWeb.setOnTouchListener(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View view, MotionEvent event) {
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    ((WebView) view).evaluateJavascript("window.ZukiBoxRemote && window.ZukiBoxRemote.wake()", null);
+                }
+                return false;
+            }
+        });
         providerWeb.requestFocus();
-        String html = "<!doctype html><meta charset=\"utf-8\">"
-                + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-                + "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; "
-                + "frame-src " + VID_SRC_ORIGIN + "; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\">"
-                + "<style>html,body{height:100%;margin:0;background:#000}"
-                + "iframe{display:block;width:100%;height:100%;border:0}</style>"
-                + "<iframe title=\"VidSrc player\" allow=\"autoplay; fullscreen\" allowfullscreen src=\""
-                + embedUrl + "\"></iframe>";
-        providerWeb.loadDataWithBaseURL("https://player.zukibox.invalid/", html, "text/html", "UTF-8", null);
+        providerWeb.loadUrl(new Uri.Builder().scheme("https").authority(PLAYER_HOST).path("/provider-player.html")
+                .appendQueryParameter("video", path.substring("/player".length())).build().toString());
     }
 
     private void closeProviderPlayer() {
@@ -261,6 +275,7 @@ public final class MainActivity extends Activity {
         providerPanel = null;
         web.setVisibility(View.VISIBLE);
         web.requestFocus();
+        hideSystemBars();
     }
 
     private void showNativePlayer() {
@@ -338,14 +353,35 @@ public final class MainActivity extends Activity {
             return true;
         }
         String key = remoteKey(keyCode);
-        if (!ready || providerWeb != null || nativePlayer != null || key == null || event.isAltPressed() || event.isCtrlPressed()) {
+        if (!ready || fullscreenView != null || nativePlayer != null || key == null || event.isAltPressed() || event.isCtrlPressed()) {
             return super.dispatchKeyEvent(event);
         }
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
-            evaluate("window.ZukiBoxRemote && window.ZukiBoxRemote.key('" + key + "', "
-                    + (event.getRepeatCount() > 0) + ")");
+            String command = "window.ZukiBoxRemote && window.ZukiBoxRemote.key('" + key + "', "
+                    + (event.getRepeatCount() > 0) + ")";
+            if (providerWeb == null) evaluate(command);
+            else dispatchProviderKey(command, key);
         }
         return true;
+    }
+
+    private void dispatchProviderKey(String command, String key) {
+        WebView current = providerWeb;
+        if (!key.startsWith("Arrow") && !"Enter".equals(key)) {
+            current.evaluateJavascript(command, null);
+            return;
+        }
+        current.evaluateJavascript(command, new ValueCallback<String>() {
+            @Override
+            public void onReceiveValue(String handled) {
+                if (current != providerWeb || fullscreenView != null || !"false".equals(handled)) return;
+                int code = "Enter".equals(key) ? KeyEvent.KEYCODE_ENTER : KeyEvent.KEYCODE_TAB;
+                int modifiers = "ArrowUp".equals(key) || "ArrowLeft".equals(key) ? KeyEvent.META_SHIFT_ON : 0;
+                long time = android.os.SystemClock.uptimeMillis();
+                current.dispatchKeyEvent(new KeyEvent(time, time, KeyEvent.ACTION_DOWN, code, 0, modifiers));
+                current.dispatchKeyEvent(new KeyEvent(time, time, KeyEvent.ACTION_UP, code, 0, modifiers));
+            }
+        });
     }
 
     private static String remoteKey(int keyCode) {
@@ -361,6 +397,10 @@ public final class MainActivity extends Activity {
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: return "MediaPlayPause";
             case KeyEvent.KEYCODE_MEDIA_PLAY: return "MediaPlay";
             case KeyEvent.KEYCODE_MEDIA_PAUSE: return "MediaPause";
+            case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD: return "MediaFastForward";
+            case KeyEvent.KEYCODE_MEDIA_REWIND: return "MediaRewind";
+            case KeyEvent.KEYCODE_MENU: return "Menu";
+            case KeyEvent.KEYCODE_CAPTIONS: return "Captions";
             default: return null;
         }
     }
@@ -376,7 +416,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if (nativePlayer != null) {
-            nativePlayer.finish(false);
+            nativePlayer.back();
             return;
         }
         if (!ready) {
@@ -417,7 +457,10 @@ public final class MainActivity extends Activity {
     protected void onPause() {
         evaluate("window.ZukiBoxRemote && window.ZukiBoxRemote.pause()");
         web.onPause();
-        if (providerWeb != null) providerWeb.onPause();
+        if (providerWeb != null) {
+            providerWeb.evaluateJavascript("window.ZukiBoxRemote && window.ZukiBoxRemote.pause()", null);
+            providerWeb.onPause();
+        }
         if (nativePlayer != null) nativePlayer.pauseVideo();
         super.onPause();
     }
