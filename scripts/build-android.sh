@@ -10,6 +10,21 @@ javac="${ZUKIBOX_JAVAC:-javac}"
 version_code="${ZUKIBOX_VERSION_CODE:-1}"
 version_name="1.0.$version_code"
 
+case "${1:-tv}" in
+  tv)
+    manifest=android/AndroidManifest.xml
+    apk_name=ZukiBox
+    ;;
+  mobile)
+    manifest=android/AndroidManifest.mobile.xml
+    apk_name=ZukiBox-Mobile
+    ;;
+  *)
+    echo "Usage: bash scripts/build-android.sh [tv|mobile]" >&2
+    exit 1
+    ;;
+esac
+
 if [[ ! "$version_code" =~ ^[1-9][0-9]{0,8}$ ]]; then
   echo "ZUKIBOX_VERSION_CODE must be a positive decimal Android version code." >&2
   exit 1
@@ -21,7 +36,7 @@ trap 'rm -rf -- "$intermediate"' EXIT
 mkdir -p "$intermediate/classes" "$intermediate/dex"
 
 "$tools/aapt2" compile --dir android/res -o "$intermediate/resources.zip"
-"$tools/aapt2" link -I "$platform" --manifest android/AndroidManifest.xml \
+"$tools/aapt2" link -I "$platform" --manifest "$manifest" \
   --min-sdk-version 24 --target-sdk-version 35 \
   --version-code "$version_code" --version-name "$version_name" \
   -A web -o "$intermediate/app.apk" "$intermediate/resources.zip"
@@ -32,4 +47,4 @@ mapfile -d '' -t sources < <(find android/java -type f -name '*.java' -print0)
 mapfile -d '' -t classes < <(find "$intermediate/classes" -type f -name '*.class' -print0)
 "$tools/d8" --release --min-api 24 --lib "$platform" --output "$intermediate/dex" "${classes[@]}"
 zip -j -q "$intermediate/app.apk" "$intermediate/dex/classes.dex"
-"$tools/zipalign" -f 4 "$intermediate/app.apk" build/android/ZukiBox-unsigned.apk
+"$tools/zipalign" -f 4 "$intermediate/app.apk" "build/android/$apk_name-unsigned.apk"

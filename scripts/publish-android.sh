@@ -12,7 +12,27 @@ sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
 apksigner="$sdk/build-tools/36.0.0/apksigner"
 vault_tag="zukibox-private-signing-vault-v1"
 vault_file="ZukiBox-private-signing-vault-v1.tar.gz"
-tag="android-v1.0.$GITHUB_RUN_NUMBER"
+variant="${1:-tv}"
+version="1.0.$GITHUB_RUN_NUMBER"
+case "$variant" in
+  tv)
+    tag="android-v$version"
+    app_name="ZukiBox"
+    apk_name=ZukiBox
+    summary="Android TV and Google TV APK."
+    ;;
+  mobile)
+    tag="android-mobile-v$version"
+    app_name="ZukiBox Mobile"
+    apk_name=ZukiBox-Mobile
+    summary="Portrait APK for Android phones."
+    ;;
+  *)
+    echo "Usage: bash scripts/publish-android.sh [tv|mobile]" >&2
+    exit 1
+    ;;
+esac
+asset="$apk_name.apk"
 workspace="$(mktemp -d)"
 trap 'rm -rf -- "$workspace"' EXIT
 key="$workspace/keystore"
@@ -22,7 +42,8 @@ fail() { echo "::error::$*" >&2; exit 1; }
 
 releases="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100")"
 vault="$(jq -c --arg tag "$vault_tag" '.[][] | select(.tag_name == $tag)' <<< "$releases")"
-published="$(jq -c '[.[][] | select(.draft == false and (.tag_name | startswith("android-v1.0.")))]' <<< "$releases")"
+published="$(jq -c '[.[][] | select(.draft == false and
+  (.tag_name | startswith("android-v1.0.") or startswith("android-mobile-v1.0.")))]' <<< "$releases")"
 new_vault=false
 
 if [[ -n "$vault" ]]; then
@@ -75,10 +96,10 @@ expected="$(keytool -exportcert -keystore "$key" -alias "$alias" -storepass:env 
 jq -e --arg cert "$expected" 'all(.[]; (.body // "") | split("\n") | index("Signer SHA-256: " + $cert) != null)' \
   <<< "$published" >/dev/null || fail "The signing certificate differs from an existing ZukiBox release."
 
-apk="build/android/ZukiBox.apk"
+apk="build/android/$asset"
 "$apksigner" sign --ks "$key" --ks-key-alias "$alias" \
   --ks-pass env:ZUKIBOX_STORE_PASSWORD --key-pass env:ZUKIBOX_KEY_PASSWORD \
-  --out "$apk" build/android/ZukiBox-unsigned.apk
+  --out "$apk" "build/android/$apk_name-unsigned.apk"
 actual="$("$apksigner" verify --print-certs "$apk" | awk '/Signer #1 certificate SHA-256 digest:/ { print $NF }')"
 [[ "$actual" == "$expected" ]] || fail "APK signature verification failed."
 "$sdk/build-tools/36.0.0/zipalign" -c 4 "$apk"
@@ -101,18 +122,20 @@ existing="$(jq -c --arg tag "$tag" '.[] | select(.tag_name == $tag)' <<< "$publi
 if [[ -n "$existing" ]]; then
   jq -e --arg sha "$GITHUB_SHA" '(.body // "") | split("\n") | index("Commit: " + $sha) != null' <<< "$existing" >/dev/null ||
     fail "The release tag already points to a different commit."
-  jq -e 'any(.assets[]; .name == "ZukiBox.apk" and .size > 0)' <<< "$existing" >/dev/null ||
+  jq -e --arg file "$asset" 'any(.assets[]; .name == $file and .size > 0)' <<< "$existing" >/dev/null ||
     fail "The existing release is missing a downloadable APK."
   echo "Release $tag already contains its verified APK."
   exit 0
 fi
 
-printf 'Android TV and Google TV APK.\n\nCommit: %s\nSigner SHA-256: %s\n' \
-  "$GITHUB_SHA" "$actual" > "$workspace/release-notes.md"
+printf '%s\n\nCommit: %s\nSigner SHA-256: %s\n' \
+  "$summary" "$GITHUB_SHA" "$actual" > "$workspace/release-notes.md"
 
-latest="--latest"
-main_head="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
-if [[ "$main_head" != "$GITHUB_SHA" ]]; then latest="--latest=false"; fi
+latest="--latest=false"
+if [[ "$variant" == tv ]]; then
+  main_head="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+  if [[ "$main_head" == "$GITHUB_SHA" ]]; then latest="--latest"; fi
+fi
 # A failed asset upload can leave the version as a draft. Retry that same version safely.
 existing_draft="$(jq -c --arg tag "$tag" '.[][] | select(.tag_name == $tag and .draft == true)' <<< "$releases")"
 if [[ -n "$existing_draft" ]]; then
@@ -122,8 +145,8 @@ if [[ -n "$existing_draft" ]]; then
   gh release edit "$tag" --draft=false "$latest"
 else
   gh release create "$tag" "$apk" --target "$GITHUB_SHA" "$latest" \
-    --title "ZukiBox 1.0.$GITHUB_RUN_NUMBER" --notes-file "$workspace/release-notes.md"
+    --title "$app_name $version" --notes-file "$workspace/release-notes.md"
 fi
 
 gh release view "$tag" --json isDraft,assets,url |
-  jq -er 'select(.isDraft == false and any(.assets[]; .name == "ZukiBox.apk" and .size > 0)) | .url'
+  jq -er --arg file "$asset" 'select(.isDraft == false and any(.assets[]; .name == $file and .size > 0)) | .url'

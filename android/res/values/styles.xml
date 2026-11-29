@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">ZukiBox</string>
+    <string name="mobile_app_name">ZukiBox Mobile</string>
     <style name="Theme.ZukiBox" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">#000000</item>
         <item name="android:windowActionModeOverlay">true</item>

@@ -1,8 +1,9 @@
 # ZukiBox
 
-ZukiBox is a remote-friendly streaming app for Android TV and Google TV. Use the directional pad, OK, and Back to browse movies, anime, and cartoons, search with an onscreen keyboard, and control playback. My List and Continue Watching are stored on the device.
+ZukiBox is a streaming app for Android TV, Google TV, and Android phones. On TV, use the directional pad, OK, and Back to browse, search with an onscreen keyboard, and control playback. The mobile build opens in portrait and has its own My List and Continue Watching.
 
-[Download the latest Android TV APK](https://github.com/zukito1411/ZukiBox/releases/latest/download/ZukiBox.apk)
+- [Download the latest Android TV APK](https://github.com/zukito1411/ZukiBox/releases/latest/download/ZukiBox.apk)
+- [Find ZukiBox Mobile in Releases](https://github.com/zukito1411/ZukiBox/releases)
 
 Home rotates through available popular movies and series with a crossfade between backdrops. Use the arrow buttons to change the featured title or pause the rotation. Rotation waits while the remote focus is on the featured title.
 
@@ -42,7 +43,12 @@ Movies, Anime, Cartoons, and Series have genre filters under the search field an
 
 ## Android releases
 
-Every push to `main` queues a signed APK release. The Android package is `com.zukito.zukibox`, and the workflow run number increases the APK version code. The workflow verifies the APK certificate and checks it against previous public releases before publishing.
+Every push to `main` queues two signed APK releases. The workflow run number increases the APK version code, and the workflow verifies both APKs against the certificate from previous releases.
+
+| Build | APK | Android package | Orientation |
+| --- | --- | --- | --- |
+| Android TV and Google TV | ZukiBox.apk | com.zukito.zukibox | Landscape |
+| ZukiBox Mobile | ZukiBox-Mobile.apk | com.zukito.zukibox.mobile | Portrait |
 
 The workflow restores ZukiBox’s permanent signing key from a draft release visible to users with repository write access. Keep that draft private and retain it for future updates. The first workflow generates a ZukiBox-specific key unless all four optional Actions secrets are configured beforehand.
 
@@ -55,7 +61,10 @@ The workflow restores ZukiBox’s permanent signing key from a draft release vis
 
 ## Build locally
 
-Install JDK 21 and Android SDK Platform 35 with Build Tools 36.0.0, then set `ANDROID_HOME` to the SDK. Run `bash scripts/build-android.sh` to produce `build/android/ZukiBox-unsigned.apk`. Android 7.0 or newer is required.
+Install JDK 21 and Android SDK Platform 35 with Build Tools 36.0.0, then set `ANDROID_HOME` to the SDK. Android 7.0 or newer is required.
+
+- **TV** Run `bash scripts/build-android.sh` for `build/android/ZukiBox-unsigned.apk`.
+- **Mobile** Run `bash scripts/build-android.sh mobile` for `build/android/ZukiBox-Mobile-unsigned.apk`.
 
 To try the browser version, run `python3 -m http.server 8787 --directory web` and open `http://localhost:8787`.
 
