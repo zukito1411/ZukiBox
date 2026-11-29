@@ -12,15 +12,17 @@ Use **K-drama**, **horror movies**, or **romance anime** to search by country, g
 
 Playback availability depends on the provider and region. Direct streams use the in-app MP4 and HLS player. On Android, VidSrc opens in its own player view inside ZukiBox. Choose an episode and then select Play in the player. Press Back to return to the catalog. Account prompts, premium links, and streams requiring custom request headers are filtered out of direct sources.
 
+On Android, the supplied HdHub preset can also play verified public Matroska video links in the native player. ZukiBox checks the file format before offering it, prefers H.264 for those sources, and tries another file if playback fails. Native playback depends on the TV's supported codecs.
+
 The in-app player starts with English captions enabled when available. It uses captions provided by streams, add-ons, and OpenSubtitles. Focus the timeline and press Left or Right to seek by ten seconds, or drag the timeline on touch screens. **Quality** offers the resolutions published by the stream. Auto uses the HLS player's adaptive quality selection when available. Intro and outro buttons appear when AniSkip or SkipDB supplies matching timings. Full-screen controls reappear when you use the remote or touch the screen.
 
 **Series** groups videos by show when the source identifies the series. Open an episode list to watch or use **Next episode** in the player. Run `python3 scripts/refresh-official-catalog.py` to refresh the public feed metadata bundled with the browser and Android builds.
 
 ## Optional add-ons
 
-Open **Remote & sources** and choose **Manage add-ons**. Paste a Stremio-compatible HTTPS `manifest.json` URL and select **Add**. If the provider requires configuration, use its configured manifest URL. The add-on needs to allow cross-origin JSON requests and return direct HTTPS video streams that Android WebView can play. The TV keyboard is available for entering the URL with a remote.
+Open **Remote & sources** and choose **Manage add-ons**. Paste a Stremio-compatible HTTPS `manifest.json` URL and select **Add**. Manifests for catalogs, streams, or subtitles are accepted. If the provider requires configuration, use its configured manifest URL. Catalogs are matched to playable streams from available providers. Subtitle sources are checked by title and episode. The TV keyboard is available for entering the URL with a remote.
 
-ZukiBox checks add-on catalogs and stream responses before showing a title. Stream-only add-ons can use Cinemeta title IDs to find matches.
+Built-in discovery also checks Streaming Catalogs and Ultimate Smart Subs when their public manifests respond. Try **Disney+ shows**, **HBO Max series**, **Prime Video movies**, or **Apple TV+ shows**. Streaming add-ons that only return magnet links or torrent hashes need a separate playback service.
 
 ## TV by country
 

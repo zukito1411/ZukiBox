@@ -25,6 +25,9 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.Toast;
 
+import org.json.JSONException;
+import org.json.JSONObject;
+
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.Collections;
@@ -42,6 +45,7 @@ public final class MainActivity extends Activity {
     private WebView web;
     private WebView providerWeb;
     private LinearLayout providerPanel;
+    private NativeVideoPlayer nativePlayer;
     private OfficialCatalogFeeds officialFeeds;
     private View fullscreenView;
     private WebChromeClient.CustomViewCallback fullscreenCallback;
@@ -83,9 +87,10 @@ public final class MainActivity extends Activity {
                     String path = uri.getEncodedPath();
                     if (path == null || !path.startsWith("/player/")) return false;
                     String page = view.getUrl();
-                    if (ready && page != null && isApp(Uri.parse(page)) && PLAYER_ROUTE.matcher(path).matches()
-                            && uri.getQuery() == null && uri.getFragment() == null) {
-                        showProviderPlayer(path);
+                    if (ready && page != null && isApp(Uri.parse(page)) && uri.getQuery() == null && uri.getFragment() == null) {
+                        if ("/player/matroska".equals(path)) showNativePlayer();
+                        else if ("/player/matroska-metadata".equals(path)) updateNativePlayer();
+                        else if (PLAYER_ROUTE.matcher(path).matches()) showProviderPlayer(path);
                     }
                     return true;
                 }
@@ -184,7 +189,7 @@ public final class MainActivity extends Activity {
 
     @SuppressLint("SetJavaScriptEnabled")
     private void showProviderPlayer(String path) {
-        if (providerWeb != null || fullscreenView != null) return;
+        if (providerWeb != null || nativePlayer != null || fullscreenView != null) return;
         String embedUrl = VID_SRC_ORIGIN + "/embed" + path.substring("/player".length()) + "?autoplay=1&amp;ds_lang=en%2Ceng";
         providerWeb = new WebView(this);
         providerWeb.setBackgroundColor(Color.BLACK);
@@ -258,6 +263,69 @@ public final class MainActivity extends Activity {
         web.requestFocus();
     }
 
+    private void showNativePlayer() {
+        if (nativePlayer != null || providerWeb != null) return;
+        closeFullscreenView();
+        web.evaluateJavascript("window.ZukiBoxRemote && window.ZukiBoxRemote.takeNativeRequest()", new ValueCallback<String>() {
+            @Override
+            public void onReceiveValue(String value) {
+                if (!ready || isFinishing() || nativePlayer != null || value == null) return;
+                try {
+                    NativeVideoPlayer player = new NativeVideoPlayer(MainActivity.this, new JSONObject(value),
+                            new NativeVideoPlayer.Listener() {
+                                @Override
+                                public void prepared(int duration, int attempt) {
+                                    evaluate("window.ZukiBoxRemote.nativePrepared(" + duration + "," + attempt + ")");
+                                }
+
+                                @Override
+                                public void closed(int position, int duration, boolean fallback) {
+                                    closeNativePlayer();
+                                    evaluate("window.ZukiBoxRemote.nativeClosed(" + position + "," + duration + "," + fallback + ")");
+                                }
+                            });
+                    if (player.hasSources()) {
+                        nativePlayer = player;
+                        web.setVisibility(View.INVISIBLE);
+                        root.addView(player, matchParent());
+                        player.begin();
+                        hideSystemBars();
+                        return;
+                    }
+                } catch (JSONException ignored) {
+                    // The route requires a pending request from the trusted catalog page.
+                }
+                evaluate("window.ZukiBoxRemote.nativeClosed(0,0,true)");
+            }
+        });
+    }
+
+    private void updateNativePlayer() {
+        if (nativePlayer == null) return;
+        final NativeVideoPlayer current = nativePlayer;
+        web.evaluateJavascript("window.ZukiBoxRemote && window.ZukiBoxRemote.takeNativeMetadata()", new ValueCallback<String>() {
+            @Override
+            public void onReceiveValue(String value) {
+                if (nativePlayer != current || value == null) return;
+                try {
+                    current.metadata(new JSONObject(value));
+                } catch (JSONException ignored) {
+                    // There is no pending subtitle or marker update.
+                }
+            }
+        });
+    }
+
+    private void closeNativePlayer() {
+        if (nativePlayer == null) return;
+        nativePlayer.release();
+        root.removeView(nativePlayer);
+        nativePlayer = null;
+        web.setVisibility(View.VISIBLE);
+        web.requestFocus();
+        hideSystemBars();
+    }
+
     private static FrameLayout.LayoutParams matchParent() {
         return new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
     }
@@ -270,7 +338,7 @@ public final class MainActivity extends Activity {
             return true;
         }
         String key = remoteKey(keyCode);
-        if (!ready || providerWeb != null || key == null || event.isAltPressed() || event.isCtrlPressed()) {
+        if (!ready || providerWeb != null || nativePlayer != null || key == null || event.isAltPressed() || event.isCtrlPressed()) {
             return super.dispatchKeyEvent(event);
         }
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
@@ -305,6 +373,10 @@ public final class MainActivity extends Activity {
         }
         if (providerWeb != null) {
             closeProviderPlayer();
+            return;
+        }
+        if (nativePlayer != null) {
+            nativePlayer.finish(false);
             return;
         }
         if (!ready) {
@@ -346,6 +418,7 @@ public final class MainActivity extends Activity {
         evaluate("window.ZukiBoxRemote && window.ZukiBoxRemote.pause()");
         web.onPause();
         if (providerWeb != null) providerWeb.onPause();
+        if (nativePlayer != null) nativePlayer.pauseVideo();
         super.onPause();
     }
 
@@ -382,6 +455,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         ready = false;
+        closeNativePlayer();
         closeProviderPlayer();
         closeFullscreenView();
         root.removeView(web);

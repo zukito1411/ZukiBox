@@ -16,6 +16,17 @@
       metadata: true, catalogs: ['popular-movies', 'popular-series', 'international-cinema', 'international-series',
         'movies-by-language', 'series-by-language', 'netflix-movies', 'netflix-series']}
   ];
+  const hdhub = {
+    url: 'https://hdhub.thevolecitor.qzz.io/eyJ0b3Jib3giOiJ1bnNldCIsInF1YWxpdGllcyI6IjIxNjBwLDEwODBwLDcyMHAiLCJzb3J0IjoiZGVzYyJ9/manifest.json',
+    id: 'com.stremio.HdHub', name: 'HdHub', catalogs: [],
+    resources: [{name: 'stream', types: imdbTypes, prefixes: ['tt', 'tmdb:', 'kitsu:']}]
+  };
+  const supplementalManifests = [
+    {url: 'https://7a82163c306e-stremio-netflix-catalog-addon.baby-beamup.club/manifest.json',
+      id: 'pw.ers.netflix-catalog', metadata: true, catalogs: ['nfx', 'dnp', 'hbm', 'amp', 'atp']},
+    {url: 'https://uss.ezerche.com/manifest.json', subtitlesOnly: true}
+  ];
+  const serviceIds = {nfx: 'netflix', dnp: 'disney-plus', hbm: 'hbo-max', amp: 'prime-video', atp: 'apple-tv-plus'};
   const describe = (value, length) => String(value || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, length);
   const values = list => Array.isArray(list) ? list : [];
   const segment = value => encodeURIComponent(value).replace(/%3A/g, ':');
@@ -69,10 +80,10 @@
       throw error;
     });
   }
-  function install(input, metadata) {
+  function install(input, metadata, timeout) {
     return Promise.resolve().then(() => {
       const url = manifestAddress(input);
-      return limited(signal => getJson(url, signal), 8500).catch(error => {
+      return limited(signal => getJson(url, signal), timeout || 8500).catch(error => {
         if (error instanceof TypeError) throw new Error('The manifest could not be reached. Check HTTPS and cross-origin access.');
         throw error;
       }).then(manifest => {
@@ -93,9 +104,6 @@
         if (manifest.behaviorHints && manifest.behaviorHints.configurationRequired) {
           throw new Error('Configure this add-on with its provider first, then use the configured URL.');
         }
-        if (!resources.some(resource => resource.name === 'stream' || metadata && resource.name === 'catalog')) {
-          throw new Error('This add-on does not offer a video stream resource.');
-        }
         const catalogs = values(manifest.catalogs).filter(entry => entry && addonTypes.includes(entry.type) &&
           typeof entry.id === 'string' && entry.id.length > 0 && entry.id.length <= 140).slice(0, metadata ? 32 : 12).map(entry => ({
           type: entry.type, id: entry.id,
@@ -104,23 +112,35 @@
             options: values(value.options).filter(option => typeof option === 'string' && option.length <= 90).slice(0, 80)
           }))
         }));
+        const streams = resources.some(resource => resource.name === 'stream');
+        if (!streams && !catalogs.length && !resources.some(resource => resource.name === 'subtitles')) {
+          throw new Error('This add-on has no usable catalogs, streams, or subtitles.');
+        }
         return {url, id: describe(manifest.id, 160), name: describe(manifest.name, 120),
-          description: describe(manifest.description, 210), catalogs, resources};
+          description: describe(manifest.description, 210), catalogs, resources, metadataOnly: !streams && Boolean(catalogs.length)};
       });
     });
   }
 
-  function loadBuiltIns() {
-    return Promise.all(builtinManifests.map(spec => install(spec.url, spec.metadata).then(addon => {
-      if (addon.id !== spec.id) return null;
-      if (spec.catalogs) addon.catalogs = spec.catalogs.map(id => addon.catalogs.find(entry => entry.id === id)).filter(Boolean);
-      if (spec.metadata) addon.metadataOnly = true;
+  function loadManifests(manifests, timeout) {
+    return Promise.all(manifests.map(spec => install(spec.url, spec.metadata, timeout).then(addon => {
+      if (spec.id && addon.id !== spec.id) return null;
+      if (spec.subtitlesOnly && !offers(addon, 'subtitles')) return null;
+      if (spec.subtitlesOnly) addon.resources = addon.resources.filter(resource => resource.name === 'subtitles');
+      if (spec.catalogs) addon.catalogs = spec.catalogs.flatMap(id => addon.catalogs.filter(entry => entry.id === id));
       return addon;
-    }).catch(() => null))).then(loaded => ({
-      sources: loaded.filter((entry, index) => entry && !builtinManifests[index].metadata),
-      metadata: loaded.filter((entry, index) => entry && builtinManifests[index].metadata)
-    }));
+    }).catch(() => null))).then(loaded => {
+      const ready = loaded.filter(Boolean);
+      return {
+        sources: ready.filter(addon => offers(addon, 'stream')),
+        metadata: ready.filter(addon => addon.metadataOnly),
+        subtitles: ready.filter(addon => offers(addon, 'subtitles'))
+      };
+    });
   }
+  const loadBuiltIns = () => loadManifests(builtinManifests);
+  const loadSupplemental = () => loadManifests(supplementalManifests, 6000);
+  const offers = (addon, name) => addon && addon.resources.some(resource => resource.name === name);
 
   function supports(addon, resource, type, id) {
     return addon.resources.some(entry => entry.name === resource && has(entry.types, type) &&
@@ -154,21 +174,52 @@
       votes: Number.isFinite(votes) && votes > 0 ? votes : 0, videos: values(item.videos).slice(0, 600)
     };
   }
-  function directStreams(data) {
+  function nativeFile(url) {
+    return url && url.origin === 'https://pixeldrain.dev' && /^\/api\/file\/[A-Za-z0-9]{8,32}$/.test(url.pathname) &&
+      /^(?:|\?download(?:=(?:1|true))?)$/.test(url.search) && !url.hash;
+  }
+  function directStreams(data, hdhub) {
     return values(data && data.streams).reduce((items, stream) => {
-      if (!stream || !stream.url || stream.behaviorHints && (stream.behaviorHints.notWebReady || stream.behaviorHints.proxyHeaders)) return items;
+      if (!stream || !stream.url || stream.behaviorHints && stream.behaviorHints.proxyHeaders) return items;
       const url = https(stream.url);
-      const filename = stream.behaviorHints && stream.behaviorHints.filename || '';
+      const hints = stream.behaviorHints || {};
+      const filename = hints.filename || '';
       const text = [stream.name, stream.title, stream.description].join(' ');
-      if (!url || /\.(?:html?|php|torrent|zip|rar|mkv|avi|mpd)$/i.test(url.pathname) ||
-          /\.mkv$/i.test(filename) || /\b(?:you must sign in|sign in to continue|go premium|upgrade to premium|configure this add-on|no streams found)\b/i.test(text)) return items;
+      const native = Boolean(hdhub && typeof location !== 'undefined' && location.hostname === 'appassets.androidplatform.net' && nativeFile(url));
+      const probe = Boolean(hdhub && url && url.hostname === 'hdhub.thevolecitor.qzz.io' && /\.m3u8$/i.test(url.pathname));
+      if (!url || !native && !probe && (hints.notWebReady || hdhub ||
+          /\.(?:html?|php|torrent|zip|rar|mkv|avi|mpd)$/i.test(url.pathname) || /\.mkv$/i.test(filename)) ||
+          /\b(?:you must sign in|sign in to continue|go premium|upgrade to premium|configure this add-on|no streams found)\b/i.test(text)) return items;
       if (items.some(item => item.url === url.href)) return items;
       items.push({url: url.href, label: describe(stream.title || stream.name || stream.description, 80),
+        native, details: hdhub ? describe(text, 250) : '',
         priority: /\.(?:m3u8|mp4|webm)$/i.test(url.pathname) ? 1 : 0,
         subtitles: values(stream.subtitles).slice(0, 30).filter(item => item && typeof item.url === 'string').map(item =>
           ({url: item.url, lang: item.lang || item.language, label: item.label}))});
       return items;
     }, []).sort((a, b) => b.priority - a.priority).map(({priority, ...item}) => item);
+  }
+  function verifyHdhub(streams, signal) {
+    return Promise.all(streams.map(source => fetch(source.url, {
+      signal, credentials: 'omit', redirect: 'error', headers: source.native ? {Range: 'bytes=0-63'} : {}
+    }).then(async response => {
+      if (source.native) {
+        const type = (response.headers.get('Content-Type') || '').toLowerCase();
+        const length = Number(response.headers.get('Content-Length'));
+        if (response.status !== 206 || length < 4 || length > 1024 || !/^video\/(?:x-)?matroska\b/.test(type)) {
+          if (response.body) await response.body.cancel();
+          return null;
+        }
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        return bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3 ? source : null;
+      }
+      const type = (response.headers.get('Content-Type') || '').toLowerCase();
+      if (!response.ok || !/(?:mpegurl|vnd\.apple\.mpegurl)/.test(type)) {
+        if (response.body) await response.body.cancel();
+        return null;
+      }
+      return (await response.text()).startsWith('#EXTM3U') ? {...source, hls: true} : null;
+    }).catch(() => null))).then(items => items.filter(Boolean));
   }
   function verifyPlavioMedia(streams, signal, includeFallbacks) {
     const typed = streams.filter(source => /\.(?:m3u8|mp4|m4v|webm)$/i.test(new URL(source.url).pathname));
@@ -186,8 +237,10 @@
   }
   function stream(addon, type, id, signal, includeFallbacks) {
     if (!supports(addon, 'stream', type, id)) return Promise.resolve([]);
-    return getJson(endpoint(addon, 'stream', type, id), signal).then(directStreams)
-      .then(streams => addon.id === 'community.plaviohd' ? verifyPlavioMedia(streams, signal, includeFallbacks) : streams).catch(() => []);
+    const hdhub = addon.id === 'com.stremio.HdHub' && new URL(addon.url).hostname === 'hdhub.thevolecitor.qzz.io';
+    return getJson(endpoint(addon, 'stream', type, id), signal).then(data => directStreams(data, hdhub))
+      .then(streams => hdhub ? verifyHdhub(streams, signal) :
+        addon.id === 'community.plaviohd' ? verifyPlavioMedia(streams, signal, includeFallbacks) : streams).catch(() => []);
   }
   function episode(video) {
     if (!video || typeof video.id !== 'string' || !video.id) return null;
@@ -253,7 +306,7 @@
 
   function topicCatalogs(addon, topic) {
     const catalogs = addon.catalogs.filter(entry => {
-      if (topic.service && !entry.id.startsWith(topic.service + '-')) return false;
+      if (topic.service && catalogService(addon, entry) !== topic.service) return false;
       if (topic.category === 'shows') return entry.type === 'series';
       if (topic.category === 'movies') return entry.type === 'movie';
       return true;
@@ -287,6 +340,11 @@
     }))));
   }
 
+  function catalogService(addon, entry) {
+    if (addon.id === 'pw.ers.netflix-catalog') return serviceIds[entry.id] || '';
+    return /^(netflix|disney-plus|hbo-max|prime-video|apple-tv-plus)-/.exec(entry.id)?.[1] || '';
+  }
+
   const discoveryTerm = query => query.replace(/\s+\(?(?:18|19|20)\d{2}\)?\s*$/, '').trim() || query;
 
   function catalogEntries(addon, query, signal, topic) {
@@ -304,7 +362,7 @@
         .then(data => values(data && data.metas).map(item => {
           if (item && origin && !item.country) item = Object.assign({}, item, {country: origin.code});
           const title = asTitle(item, entry.type, addon);
-          if (title && topic && topic.service) title.service = topic.service;
+          if (title) title.service = catalogService(addon, entry);
           return title;
         }).filter(Boolean))
         .catch(() => [])
@@ -485,13 +543,16 @@
     const id = item.episodeInfo ? item.episodeInfo.id : item.addon.key;
     return limited(signal => stream(addon, item.addon.type, id, signal, true), 12000);
   }
-  function subtitles(addon, item, signal) {
-    if (!addon || !item.addon) return Promise.resolve([]);
-    const {type, key} = item.addon;
-    const id = item.episodeInfo ? item.episodeInfo.id : key;
-    if (!supports(addon, 'subtitles', type, id)) return Promise.resolve([]);
-    return getJson(endpoint(addon, 'subtitles', type, id), signal).then(data => values(data && data.subtitles)).catch(() => []);
+  function subtitles(addon, item, imdb, signal) {
+    if (!offers(addon, 'subtitles')) return Promise.resolve([]);
+    const episode = item.episodeInfo;
+    const canonical = imdb && (!episode || episode.season > 0 && episode.number > 0) ?
+      [episode ? 'series' : 'movie', imdb + (episode ? ':' + episode.season + ':' + episode.number : '')] : null;
+    const original = item.addon && [item.addon.type, episode ? episode.id : item.addon.key];
+    const chosen = [original, canonical].find(identity => identity && supports(addon, 'subtitles', ...identity));
+    if (!chosen) return Promise.resolve([]);
+    return getJson(endpoint(addon, 'subtitles', ...chosen), signal).then(data => values(data && data.subtitles)).catch(() => []);
   }
-  window.ZukiBoxAddons = {install, loadBuiltIns, find, findMovieBox, findIndexed, indexedEpisodes,
+  window.ZukiBoxAddons = {install, loadBuiltIns, loadSupplemental, hdhub, offers, find, findMovieBox, findIndexed, indexedEpisodes,
     episodes, watchEpisode, refreshStreams, subtitles, limited};
 })();

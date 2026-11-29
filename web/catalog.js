@@ -151,6 +151,11 @@
     ['tv', 'shows'], ['series', 'shows'], ['show', 'shows'], ['shows', 'shows'],
     ['anime', 'anime'], ['cartoon', 'cartoons'], ['cartoons', 'cartoons']
   ]);
+  const services = {
+    netflix: ['netflix', 'Netflix'], disney: ['disney-plus', 'Disney+'], 'disney plus': ['disney-plus', 'Disney+'],
+    'hbo max': ['hbo-max', 'HBO Max'], 'prime video': ['prime-video', 'Prime Video'],
+    'apple tv plus': ['apple-tv-plus', 'Apple TV+'], 'apple tv': ['apple-tv-plus', 'Apple TV+']
+  };
   const alternateNames = {
     'one punch man': ['OnePunchMan', 'Wanpanman'],
     'frieren beyond journeys end': ['Sousou no Frieren'],
@@ -164,9 +169,11 @@
   function searchTopic(term) {
     let text = norm(term);
     if (!text) return null;
-    if (/^netflix(?: (?:shows|series|tv shows|movies|films))?$/.test(text)) {
-      const category = /(?:movies|films)$/.test(text) ? 'movies' : text === 'netflix' ? '' : 'shows';
-      return {service: 'netflix', category, label: 'Netflix ' + (category === 'movies' ? 'movies' : category === 'shows' ? 'series' : 'titles')};
+    const serviceName = text.replace(/ (?:tv shows|shows|series|movies|films)$/, '');
+    if (Object.prototype.hasOwnProperty.call(services, serviceName)) {
+      const [service, label] = services[serviceName];
+      const category = /(?:movies|films)$/.test(text) ? 'movies' : text === serviceName ? '' : 'shows';
+      return {service, category, label: label + ' ' + (category === 'movies' ? 'movies' : category === 'shows' ? 'series' : 'titles')};
     }
     const compactDrama = text.match(/^([kcj])\s*dramas?(?=$| )/);
     if (compactDrama) text = {k: 'korean', c: 'chinese', j: 'japanese'}[compactDrama[1]] + ' drama' + text.slice(compactDrama[0].length);

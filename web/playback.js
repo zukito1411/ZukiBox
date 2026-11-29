@@ -53,12 +53,13 @@
     return 'WEBVTT\n\n' + normalized.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2');
   }
 
-  async function caption(item, stream, provider, signal) {
+  async function caption(item, stream, providers, signal) {
     if (item.kind === 'live') return '';
+    const imdb = externalImdb(item);
     const candidates = await Promise.all([
-      addons.subtitles(provider, item, signal),
+      ...values(providers).map(provider => addons.limited(nextSignal =>
+        addons.subtitles(provider, item, imdb, nextSignal), 3500).catch(() => [])),
       Promise.resolve().then(() => {
-        const imdb = externalImdb(item);
         const episode = item.episodeInfo;
         const id = episode && episode.season > 0 && episode.number > 0 ? imdb + ':' + episode.season + ':' + episode.number : imdb;
         if (!imdb || episode && id === imdb) return [];

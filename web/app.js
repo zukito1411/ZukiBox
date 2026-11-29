@@ -32,8 +32,15 @@
     state.builtInSources = loaded.sources;
     return loaded.metadata;
   });
+  let supplementalSubtitles = [];
+  const supplementalAddons = addons.loadSupplemental().then(loaded => {
+    supplementalSubtitles = loaded.subtitles;
+    return loaded;
+  });
   let youtubeApi;
   let hlsApi;
+  let nativeRequest;
+  let nativeMetadata;
 
   function load() {
     try {
@@ -119,8 +126,38 @@
   function installedAddon(item) {
     return item.addon && enabledAddons().find(addon => addon.url === item.addon.url);
   }
+  function primaryAddons() {
+    return state.builtInSources.concat(data.addons.filter(addon => addons.offers(addon, 'stream') &&
+      !state.builtInSources.some(source => source.url === addon.url)));
+  }
   function enabledAddons() {
-    return state.builtInSources.concat(data.addons.filter(addon => !state.builtInSources.some(source => source.url === addon.url)));
+    const primary = primaryAddons();
+    return primary.some(addon => addon.url === addons.hdhub.url) ? primary : primary.concat(addons.hdhub);
+  }
+  function metadataAddons(metadata) {
+    return metadata.concat(data.addons.filter(addon => addon.metadataOnly && !metadata.some(source => source.url === addon.url)));
+  }
+  function subtitleAddons(item) {
+    const first = installedAddon(item);
+    const seen = new Set();
+    return [first, ...supplementalSubtitles, ...data.addons].filter(addon => {
+      if (!addons.offers(addon, 'subtitles') || seen.has(addon.url)) return false;
+      seen.add(addon.url);
+      return true;
+    });
+  }
+  function findSupplemental(query, signal, publish) {
+    const topic = catalog.searchTopic(query);
+    const reference = topic ? builtInAddons.then(metadataAddons) : Promise.resolve([]);
+    const hdHub = query && !primaryAddons().some(addon => addon.url === addons.hdhub.url) ?
+      reference.then(metadata => addons.find([addons.hdhub], query, signal, metadata, publish)) : [];
+    const catalogs = supplementalAddons.then(loaded => {
+      if (signal && signal.aborted || !loaded.metadata.length) return [];
+      return androidClient ?
+        addons.findIndexed(query, signal, Promise.resolve(loaded.metadata), publish) :
+        addons.find(primaryAddons(), query, signal, loaded.metadata, publish);
+    });
+    return Promise.all([hdHub, catalogs]).then(pages => pages.flat());
   }
   function categoryItems(tab) {
     return combinedCatalog().filter(item => item.category === tab && item.kind !== 'live');
@@ -268,6 +305,7 @@
 
   function sourceRank(item) {
     if (item.kind === 'collection') return 4;
+    if (item.streams && item.streams.length && item.streams.every(stream => stream.native)) return 2.5;
     if (item.direct || item.kind === 'archive' || item.kind === 'blender') return 3;
     return item.vidsrc ? 2 : 1;
   }
@@ -388,9 +426,11 @@
     }
     const topic = catalog.searchTopic(query);
     const requests = topic ? [] : [catalog.searchArchive(query, signal), catalog.searchCommons(query, signal), sources.nasaCatalog(query, signal)];
-    requests.push(builtInAddons.then(metadata => cancelled ? [] : addons.find(enabledAddons(), query, signal, metadata, publish)));
-    requests.push(builtInAddons.then(() => cancelled ? [] : addons.findMovieBox(enabledAddons(), query, signal, publish, androidClient)));
-    if (androidClient) requests.push(addons.findIndexed(query, signal, builtInAddons, publish));
+    const metadata = builtInAddons.then(metadataAddons);
+    requests.push(metadata.then(listings => cancelled ? [] : addons.find(primaryAddons(), query, signal, listings, publish)));
+    requests.push(builtInAddons.then(() => cancelled ? [] : addons.findMovieBox(primaryAddons(), query, signal, publish, androidClient)));
+    requests.push(findSupplemental(query, signal, publish));
+    if (androidClient) requests.push(addons.findIndexed(query, signal, metadata, publish));
     const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), 22000); });
     const settled = requests.map(request => Promise.race([request.catch(() => null), timeout]).then(items => {
       publish(items);
@@ -472,11 +512,12 @@
     builtInAddons.then(metadata => {
       if (generation !== state.addonGeneration) return;
       if (state.tab === 'saved' && !state.modal) render();
-      const enabled = enabledAddons();
+      const enabled = primaryAddons();
+      const listings = metadataAddons(metadata);
       return addons.limited(signal => {
-        const requests = [addons.find(enabled, '', signal, metadata, publish),
-          addons.findMovieBox(enabled, '', signal, publish, androidClient)];
-        if (androidClient) requests.push(addons.findIndexed('', signal, builtInAddons, publish));
+        const requests = [addons.find(enabled, '', signal, listings, publish),
+          addons.findMovieBox(enabled, '', signal, publish, androidClient), findSupplemental('', signal, publish)];
+        if (androidClient) requests.push(addons.findIndexed('', signal, Promise.resolve(listings), publish));
         return Promise.all(requests);
       }, 24000);
     }).catch(() => {});
@@ -750,11 +791,11 @@
           playerMessage('This add-on has no compatible stream for this title right now.');
           return;
         }
-        openVideo(player, player.streams[0].url);
+        openStream(player, 0);
       }).catch(error => {
         if (state.player === player) playerMessage(error.message || 'This add-on could not be reached.');
       });
-    } else if (player.streams.length) openVideo(player, player.streams[0].url);
+    } else if (player.streams.length) openStream(player, 0);
     else openYoutube(player);
   }
   function comparableStreams(item, fresh) {
@@ -775,7 +816,84 @@
       if (seen.has(stream.url)) return false;
       seen.add(stream.url);
       return true;
-    }).sort((a, b) => playback.height(b) - playback.height(a));
+    }).sort((a, b) => Number(Boolean(a.native)) - Number(Boolean(b.native)) ||
+      (a.native ? nativeRank(b) - nativeRank(a) : playback.height(b) - playback.height(a)));
+  }
+  function nativeCodec(stream) {
+    const details = stream.details || '';
+    if (/\b(?:h[. ]?264|x264|avc)\b/i.test(details)) return 'H.264';
+    if (/\b(?:h[. ]?265|x265|hevc)\b/i.test(details)) return 'HEVC';
+    if (/\bav1\b/i.test(details)) return 'AV1';
+    return '';
+  }
+  function nativeRank(stream) {
+    const codec = nativeCodec(stream);
+    const height = playback.height(stream);
+    return (codec === 'H.264' ? 4000 : codec === 'HEVC' ? 2200 : 0) +
+      (height > 1080 ? -1800 : 0) + height;
+  }
+  function openStream(player, index) {
+    const stream = player.streams[index];
+    player.sourceIndex = index;
+    if (!stream.native) { openVideo(player, stream.url); return; }
+    if (!androidClient) { playerMessage('This file needs the Android player.'); return; }
+    releaseVideo(player);
+    if (overlay.classList.contains('expanded')) collapsePlayer();
+    const options = [stream, ...player.streams.filter(source => source.native && source.url !== stream.url &&
+      !player.failedStreams.has(source.url))];
+    const start = Number.isFinite(player.resumeAt) ? player.resumeAt : resumePoint(player.item);
+    player.nativeSources = options;
+    player.nativeAttempt = null;
+    nativeMetadata = null;
+    nativeRequest = {
+      start: Math.round(start * 1000),
+      englishCaptions: data.englishCaptions,
+      sources: options.map(source => ({
+        url: source.url, label: [playback.height(source) && playback.height(source) + 'p', nativeCodec(source)]
+          .filter(Boolean).join(' · ') || 'Video'
+      }))
+    };
+    playerMessage('Opening Android player…');
+    location.assign('/player/matroska');
+  }
+  function nativePrepared(duration, attempt) {
+    const player = state.player;
+    if (!player || !player.nativeSources || !Number.isFinite(duration) || duration <= 0) return;
+    player.nativeAttempt = attempt;
+    const publish = details => {
+      if (state.player !== player || player.nativeAttempt !== attempt) return;
+      nativeMetadata = {...nativeMetadata, ...details, attempt};
+      location.assign('/player/matroska-metadata');
+    };
+    const signal = player.controller && player.controller.signal || undefined;
+    playback.skipTimes(player.item, duration / 1000, signal).then(markers => {
+      publish({markers: markers.map(marker => ({kind: marker.kind,
+        start: Math.round(marker.start * 1000), end: Math.round(marker.end * 1000)}))});
+    }).catch(() => {});
+    if (!player.nativeCaption) {
+      player.nativeCaption = addons.limited(nextSignal =>
+        playback.caption(player.item, player.nativeSources[0], subtitleAddons(player.item), nextSignal), 10000).catch(() => '');
+    }
+    player.nativeCaption.then(caption => { if (caption) publish({caption}); });
+  }
+  function nativeClosed(position, duration, fallback) {
+    const player = state.player;
+    if (!player || !player.nativeSources) return;
+    const nativeSources = player.nativeSources;
+    player.nativeSources = null;
+    player.nativeAttempt = null;
+    nativeMetadata = nativeRequest = null;
+    saveProgress(player.item, position / 1000, duration / 1000);
+    if (!fallback) { closeModal(false); return; }
+    nativeSources.forEach(source => player.failedStreams.add(source.url));
+    const next = player.streams.findIndex(source => !player.failedStreams.has(source.url));
+    if (next >= 0) {
+      player.resumeAt = position / 1000;
+      player.qualityKey = 'auto';
+      playerMessage('Trying the next stream…');
+      openStream(player, next);
+    } else if (player.item.videoId && !player.triedYoutube) openYoutube(player);
+    else playerMessage('These files could not play on this device. Check the other sources for this title.');
   }
   function playerMessage(message) {
     const field = document.getElementById('player-message');
@@ -861,9 +979,12 @@
       time = player.control.time();
       duration = player.control.duration();
     } catch (_) { return; }
-    if (!Number.isFinite(time) || !Number.isFinite(duration) || duration <= 0) return;
-    if (time < 3 && !data.progress[player.item.id]) return;
-    data.progress[player.item.id] = {time, duration, item: player.item, updated: Date.now()};
+    saveProgress(player.item, time, duration);
+  }
+  function saveProgress(item, time, duration) {
+    if (item.kind === 'live' || !Number.isFinite(time) || !Number.isFinite(duration) || duration <= 0) return;
+    if (time < 3 && !data.progress[item.id]) return;
+    data.progress[item.id] = {time, duration, item, updated: Date.now()};
     const records = Object.values(data.progress).sort((a, b) => b.updated - a.updated);
     records.slice(100).forEach(record => { delete data.progress[record.item.id]; });
     persist();
@@ -910,8 +1031,7 @@
       const index = key === 'auto' ? player.streams.findIndex(stream => !player.failedStreams.has(stream.url)) : Number(key.slice(7));
       if (index >= 0 && index !== player.sourceIndex) {
         player.resumeAt = player.control ? player.control.time() : resumePoint(player.item);
-        player.sourceIndex = index;
-        openVideo(player, player.streams[index].url);
+        openStream(player, index);
       }
     }
     renderQuality(player);
@@ -946,8 +1066,7 @@
     video.textTracks.addEventListener('addtrack', () => renderCaptions(player));
     if (player.item.kind === 'live') return;
     player.captionChecked = false;
-    const provider = installedAddon(player.item);
-    addons.limited(signal => playback.caption(player.item, stream, provider, signal), 10000).catch(() => '').then(text => {
+    addons.limited(signal => playback.caption(player.item, stream, subtitleAddons(player.item), signal), 10000).catch(() => '').then(text => {
       if (state.player !== player || player.video !== video) return;
       player.captionChecked = true;
       if (text) {
@@ -1084,10 +1203,9 @@
       player.failedStreams.add(src);
       const next = player.streams.findIndex(stream => !player.failedStreams.has(stream.url));
       if (next >= 0) {
-        player.sourceIndex = next;
         player.qualityKey = 'auto';
         playerMessage('Trying the next stream…');
-        openVideo(player, player.streams[next].url);
+        openStream(player, next);
       } else if (player.item.videoId && !player.triedYoutube) openYoutube(player);
       else {
         updatePlayButton(false);
@@ -1232,6 +1350,7 @@
     const player = state.player;
     if (!player) return;
     remember(player);
+    nativeMetadata = nativeRequest = null;
     state.player = null;
     if (overlay.classList.contains('expanded')) collapsePlayer();
     clearInterval(player.timer);
@@ -1386,6 +1505,18 @@
 
   window.ZukiBoxRemote = {
     back: goBack,
+    takeNativeRequest() {
+      const request = nativeRequest;
+      nativeRequest = null;
+      return request;
+    },
+    takeNativeMetadata() {
+      const metadata = nativeMetadata;
+      nativeMetadata = null;
+      return metadata;
+    },
+    nativePrepared,
+    nativeClosed,
     key(key, repeat) {
       const hidden = overlay.classList.contains('controls-hidden');
       if (state.player) revealControls();
