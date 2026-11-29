@@ -12,6 +12,7 @@
   const source = get('source-controls');
   const alternate = get('alternate');
   const notice = get('status');
+  const reconnectStatus = get('reconnect-status');
   const seek = get('seek');
   const {mount, time} = window.ZukiBoxPlayerControls;
   let frameReady = false;
@@ -26,10 +27,10 @@
   let loadRetries = 0;
   let retryingLoad = false;
   let playbackTimer;
-  let retryingPlayback = false;
   let playRequested = false;
   let suspended = false;
   let leaving = false;
+  let blocked = false;
   let pendingAction;
   const controls = mount(stage, source, () => playing && !usingSourceControls && !scrubbing);
 
@@ -99,26 +100,29 @@
   }
 
   function retryLoad() {
-    if (retryingLoad || leaving) return;
+    if (retryingLoad || leaving || blocked) return;
     clearTimeout(loadTimer);
-    if (loadRetries >= 2 || playRequested || started) { requestAction('alternate'); return; }
+    clearTimeout(playbackTimer);
     retryingLoad = true;
     loadRetries++;
-    frameReady = false;
+    frameReady = connected = false;
     play.hidden = true;
     source.disabled = true;
-    notice.textContent = 'Reconnecting to VidSrc…';
+    notice.textContent = '';
+    reconnectStatus.textContent = 'Reconnecting to VidSrc…';
     showControls();
-    loadTimer = setTimeout(start, loadRetries * 1000);
+    scheduleReload();
+  }
+
+  function scheduleReload() {
+    if (!suspended) loadTimer = setTimeout(start, 1000 * 2 ** Math.min(loadRetries - 1, 4));
   }
 
   function watchPlayback(delay) {
     clearTimeout(playbackTimer);
-    if (suspended || leaving) return;
+    if (suspended || leaving || blocked || !playRequested || retryingLoad) return;
     playbackTimer = setTimeout(() => {
-      if (retryingPlayback) { requestAction('alternate'); return; }
-      retryingPlayback = true;
-      notice.textContent = 'Reconnecting to VidSrc…';
+      reconnectStatus.textContent = 'Reconnecting to VidSrc…';
       send('play');
       watchPlayback(16000);
     }, delay);
@@ -126,9 +130,11 @@
 
   function start() {
     retryingLoad = false;
-    notice.textContent = 'Loading VidSrc…';
+    frameReady = connected = playing = started = false;
+    play.textContent = 'Play';
+    if (!loadRetries) notice.textContent = 'Loading VidSrc…';
     stage.focus({preventScroll: true});
-    loadTimer = setTimeout(retryLoad, 16000);
+    if (!suspended) loadTimer = setTimeout(retryLoad, 16000);
 
     const next = frame.cloneNode(false);
     next.addEventListener('load', () => {
@@ -137,12 +143,17 @@
       clearTimeout(loadTimer);
       play.hidden = false;
       source.disabled = false;
-      notice.textContent = 'Press Play or select Play in VidSrc.';
-      if (document.activeElement === stage) play.focus({preventScroll: true});
+      if (playRequested && !suspended) pressSourcePlay();
+      else {
+        reconnectStatus.textContent = '';
+        notice.textContent = 'Press Play or select Play in VidSrc.';
+        if (document.activeElement === stage) play.focus({preventScroll: true});
+      }
     }, {once: true});
     const url = new URL(origin + '/embed' + route);
     url.search = 'autoplay=1&ds_lang=en%2Ceng';
-    if (loadRetries) url.searchParams.set('zukibox_attempt', String(loadRetries));
+    if (loadRetries) url.searchParams.set('zukibox_attempt', Date.now().toString());
+    if (playRequested && position > 0) url.searchParams.set('startAt', String(Math.floor(position)));
     next.src = url.href;
     frame.replaceWith(next);
     frame = next;
@@ -159,8 +170,32 @@
     requestAction('play');
   }
 
+  function pausePlayback() {
+    playRequested = false;
+    clearTimeout(playbackTimer);
+    reconnectStatus.textContent = '';
+    send('pause');
+  }
+
+  function embedUnavailable() {
+    if (blocked || leaving) return;
+    blocked = true;
+    clearTimeout(loadTimer);
+    clearTimeout(playbackTimer);
+    frameReady = playing = false;
+    play.hidden = true;
+    source.disabled = true;
+    duration = 0;
+    syncTimeline();
+    frame.remove();
+    reconnectStatus.textContent = '';
+    notice.textContent = 'VidSrc could not open this title.';
+    showControls();
+    back.focus({preventScroll: true});
+  }
+
   window.addEventListener('message', event => {
-    if (!video || leaving || retryingLoad || event.origin !== origin || event.source !== frame.contentWindow) return;
+    if (!video || blocked || leaving || retryingLoad || event.origin !== origin || event.source !== frame.contentWindow) return;
     const message = event.data;
     if (!message || message.type !== 'PLAYER_EVENT' || !message.data) return;
     const {player_info: info, player_status: status, player_progress: progress, player_duration: length} = message.data;
@@ -174,16 +209,18 @@
     source.disabled = false;
     clearTimeout(loadTimer);
     if (status !== 'seeked') playing = status === 'playing';
-    if (status === 'paused' || status === 'completed') playRequested = false;
+    if (status !== 'seeked') playRequested = playing;
     const justStarted = playing && !started;
     started = started || playing;
     play.hidden = false;
     const advanced = Number.isFinite(progress) && progress > position + .1;
     if (!playing || !wasPlaying || advanced || status === 'seeked') {
-      retryingPlayback = false;
+      reconnectStatus.textContent = '';
       notice.textContent = '';
-      if (playing) watchPlayback(30000);
-      else clearTimeout(playbackTimer);
+      if (playing) {
+        loadRetries = 0;
+        watchPlayback(30000);
+      } else clearTimeout(playbackTimer);
     }
     play.textContent = playing ? 'Pause' : 'Play';
     if (Number.isFinite(length) && length > 0) duration = length;
@@ -205,8 +242,13 @@
   alternate.onclick = () => requestAction('alternate');
   source.onclick = useSourceControls;
   play.onclick = () => {
-    if (connected) send(playing ? 'pause' : 'play');
-    else pressSourcePlay();
+    if (!frameReady) return;
+    if (!connected) pressSourcePlay();
+    else if (playing) pausePlayback();
+    else {
+      waitForStart();
+      send('play');
+    }
   };
   get('rewind').onclick = () => seekTo(position - 10);
   get('forward').onclick = () => seekTo(position + 10);
@@ -257,9 +299,11 @@
     } else if (key === 'MediaPlayPause') {
       if (!repeat) play.click();
     } else if (key === 'MediaPlay') {
-      if (connected) send('play');
-      else if (!repeat) pressSourcePlay();
-    } else if (key === 'MediaPause') send('pause');
+      if (!repeat && connected && frameReady) {
+        waitForStart();
+        send('play');
+      } else if (!repeat) pressSourcePlay();
+    } else if (key === 'MediaPause') pausePlayback();
     else if (key === 'MediaFastForward') seekTo(position + 10);
     else if (key === 'MediaRewind') seekTo(position - 10);
     else return false;
@@ -271,20 +315,24 @@
     back: backFromSource,
     pause() {
       suspended = true;
+      clearTimeout(loadTimer);
       clearTimeout(playbackTimer);
       send('pause');
     },
     resume() {
-      if (!suspended) return;
+      if (!suspended || blocked || leaving) return;
       suspended = false;
-      if (playing) watchPlayback(30000);
-      else if (!started && playRequested) watchPlayback(16000);
+      if (retryingLoad) scheduleReload();
+      else if (!frameReady) loadTimer = setTimeout(retryLoad, 16000);
+      else if (playRequested && !connected) pressSourcePlay();
+      else if (playRequested) watchPlayback(playing ? 30000 : 16000);
     },
     embedFailed(url, transient) {
       if (frame.src !== url || leaving) return;
       if (transient) retryLoad();
-      else requestAction('alternate');
+      else embedUnavailable();
     },
+    embedUnavailable,
     takeAction() {
       const action = pendingAction;
       pendingAction = null;

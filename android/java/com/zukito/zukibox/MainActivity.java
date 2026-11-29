@@ -52,6 +52,7 @@ public final class MainActivity extends Activity {
     private FrameLayout providerPanel;
     private ProviderPointer providerPointer;
     private int providerInputGeneration;
+    private boolean gogoanimePlayer;
     private NativeVideoPlayer nativePlayer;
     private OfficialCatalogFeeds officialFeeds;
     private View fullscreenView;
@@ -87,8 +88,15 @@ public final class MainActivity extends Activity {
         web.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                if (!isApp(request.getUrl())) return null;
-                return "GET".equals(request.getMethod()) ? openAsset(request.getUrl()) : missingAsset();
+                Uri uri = request.getUrl();
+                if (!isApp(uri)) return null;
+                if (!"GET".equals(request.getMethod())) return missingAsset();
+                String path = uri.getEncodedPath();
+                if (Gogoanime.isCatalogRoute(path)) {
+                    if (request.isForMainFrame() || uri.getEncodedQuery() != null || uri.getFragment() != null) return missingAsset();
+                    return Gogoanime.openCatalog(path);
+                }
+                return openAsset(uri);
             }
 
             @Override
@@ -102,7 +110,7 @@ public final class MainActivity extends Activity {
                     if (ready && page != null && isApp(Uri.parse(page)) && uri.getQuery() == null && uri.getFragment() == null) {
                         if ("/player/matroska".equals(path)) showNativePlayer();
                         else if ("/player/matroska-metadata".equals(path)) updateNativePlayer();
-                        else if (PLAYER_ROUTE.matcher(path).matches()) showProviderPlayer(path);
+                        else if (PLAYER_ROUTE.matcher(path).matches() || Gogoanime.watchPage(path) != null) showProviderPlayer(path);
                     }
                     return true;
                 }
@@ -250,6 +258,8 @@ public final class MainActivity extends Activity {
     private void showProviderPlayer(String path) {
         if (providerWeb != null || nativePlayer != null || fullscreenView != null) return;
         String videoPath = path.substring("/player".length());
+        Uri gogoWatch = Gogoanime.watchPage(path);
+        gogoanimePlayer = gogoWatch != null;
         providerWeb = new WebView(this);
         providerWeb.setBackgroundColor(Color.BLACK);
         WebSettings settings = providerWeb.getSettings();
@@ -262,12 +272,13 @@ public final class MainActivity extends Activity {
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setSupportMultipleWindows(true);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
+        settings.setUseWideViewPort(gogoanimePlayer);
         providerWeb.setWebChromeClient(playerChrome());
         providerWeb.setDownloadListener(new DownloadListener() {
             @Override
             public void onDownloadStart(String url, String agent, String disposition, String type, long bytes) {}
         });
-        providerWeb.setWebViewClient(new WebViewClient() {
+        providerWeb.setWebViewClient(gogoanimePlayer ? gogoanimeClient() : new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
@@ -336,8 +347,27 @@ public final class MainActivity extends Activity {
         providerWeb.setFocusableInTouchMode(true);
         providerWeb.requestFocus();
         updatePlaybackOrientation();
-        providerWeb.loadUrl(new Uri.Builder().scheme("https").authority(PLAYER_HOST).path("/provider-player.html")
-                .appendQueryParameter("video", videoPath).build().toString());
+        Uri playerPage = gogoanimePlayer ? gogoWatch : new Uri.Builder().scheme("https").authority(PLAYER_HOST)
+                .path("/provider-player.html").appendQueryParameter("video", videoPath).build();
+        providerWeb.loadUrl(playerPage.toString());
+    }
+
+    private WebViewClient gogoanimeClient() {
+        return new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                if (request.isForMainFrame()) return !Gogoanime.isWatchPage(uri);
+                return !"https".equals(uri.getScheme()) || isApp(uri) || isPlayer(uri);
+            }
+
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                if ((request.isForMainFrame() && !Gogoanime.isWatchPage(uri)) || isApp(uri) || isPlayer(uri)) return missingAsset();
+                return null;
+            }
+        };
     }
 
     private static boolean isProviderRequest(WebResourceRequest request) {
@@ -349,17 +379,13 @@ public final class MainActivity extends Activity {
 
     private boolean handleEmbedRejection(WebView view, WebResourceRequest request) {
         if (!isProviderRequest(request) || !"/sandbox.php".equals(request.getUrl().getEncodedPath())) return false;
-        scheduleAlternatePlayer(view);
-        return true;
-    }
-
-    private void scheduleAlternatePlayer(WebView view) {
         view.post(new Runnable() {
             @Override
             public void run() {
-                if (view == providerWeb) closeProviderPlayer(true);
+                if (view == providerWeb) view.evaluateJavascript("window.ZukiBoxRemote && window.ZukiBoxRemote.embedUnavailable()", null);
             }
         });
+        return true;
     }
 
     private void handleProviderAction(WebView view) {
@@ -398,6 +424,7 @@ public final class MainActivity extends Activity {
         providerWeb.destroy();
         providerWeb = null;
         providerPanel = null;
+        gogoanimePlayer = false;
         web.setVisibility(View.VISIBLE);
         web.requestFocus();
         evaluate("window.ZukiBoxRemote && window.ZukiBoxRemote.providerClosed(" + useAlternate + "," + position + "," + duration + ")");
@@ -493,12 +520,15 @@ public final class MainActivity extends Activity {
         if (fullscreenView != null) {
             if (providerPointer == null) return super.dispatchKeyEvent(event);
             if (isPointerKey(key)) {
-                if (pressed && "Captions".equals(key)) {
-                    if (!repeat) providerPointer.showSettings(fullscreenView);
-                } else if (pressed) providerPointer.handleKey(fullscreenView, key, repeat);
+                if (pressed) dispatchPointerKey(fullscreenView, key, repeat);
                 return true;
             }
             if (pressed && "Menu".equals(key)) closeFullscreenView();
+        }
+        if (gogoanimePlayer) {
+            if (!isPointerKey(key)) return super.dispatchKeyEvent(event);
+            if (pressed) dispatchPointerKey(providerWeb, key, repeat);
+            return true;
         }
         if (pressed) {
             String command = "window.ZukiBoxRemote && window.ZukiBoxRemote.key('" + key + "', " + repeat + ")";
@@ -514,6 +544,12 @@ public final class MainActivity extends Activity {
 
     private static boolean isScrollKey(String key) {
         return "PageUp".equals(key) || "PageDown".equals(key);
+    }
+
+    private void dispatchPointerKey(View target, String key, boolean repeat) {
+        if ("Captions".equals(key)) {
+            if (!repeat) providerPointer.showSettings(target);
+        } else providerPointer.handleKey(target, key, repeat);
     }
 
     private void dispatchProviderKey(String command, String key, boolean repeat) {
@@ -570,6 +606,10 @@ public final class MainActivity extends Activity {
             return;
         }
         if (providerWeb != null) {
+            if (gogoanimePlayer) {
+                closeProviderPlayer(false);
+                return;
+            }
             WebView current = providerWeb;
             providerInputGeneration++;
             providerPointer.hide();
@@ -629,7 +669,7 @@ public final class MainActivity extends Activity {
         if (providerWeb != null) {
             providerInputGeneration++;
             providerPointer.hide();
-            providerWeb.evaluateJavascript("window.ZukiBoxRemote && window.ZukiBoxRemote.pause()", null);
+            if (!gogoanimePlayer) providerWeb.evaluateJavascript("window.ZukiBoxRemote && window.ZukiBoxRemote.pause()", null);
             providerWeb.onPause();
         }
         if (nativePlayer != null) nativePlayer.pauseVideo();
@@ -642,7 +682,7 @@ public final class MainActivity extends Activity {
         if (web != null) web.onResume();
         if (providerWeb != null) {
             providerWeb.onResume();
-            providerWeb.evaluateJavascript("window.ZukiBoxRemote && window.ZukiBoxRemote.resume()", null);
+            if (!gogoanimePlayer) providerWeb.evaluateJavascript("window.ZukiBoxRemote && window.ZukiBoxRemote.resume()", null);
         }
         hideSystemBars();
     }

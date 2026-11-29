@@ -39,6 +39,7 @@ jobs:
           node --check web/app.js
           node --check web/catalog.js
           node --check web/vidsrc.js
+          node --check web/gogoanime.js
           node --check web/addons.js
           node --check web/playback.js
           node --check web/tv.js

@@ -1,0 +1,103 @@
+(function () {
+  'use strict';
+
+  const catalog = window.ZukiBoxCatalog;
+  const origin = '/gogo-catalog/';
+  const slugPattern = /^[a-z0-9-]{1,200}-([1-9][0-9]{0,8})$/;
+  const genres = new Map([
+    ['Action', 'action'], ['Adventure', 'adventure'], ['Comedy', 'comedy'], ['Drama', 'drama'],
+    ['Fantasy', 'fantasy'], ['Horror', 'horror'], ['Mystery', 'mystery'], ['Romance', 'romance'],
+    ['Science Fiction', 'sci-fi'], ['Sport', 'sports'], ['Thriller', 'thriller']
+  ]);
+  let index;
+  let indexExpires = 0;
+
+  function titleText(value) {
+    return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, 220) : '';
+  }
+
+  function title(slug, name, movie, names, genre) {
+    const key = typeof slug === 'string' && slugPattern.exec(slug);
+    const heading = titleText(name);
+    if (!key || !heading || !catalog.isFeatureTitle(heading)) return null;
+    return {
+      id: 'gogoanime-' + key[1], gogoanime: slug, title: heading, kind: 'gogoanime', category: 'anime',
+      provider: 'Gogoanime', format: movie ? 'Anime movie' : 'Anime',
+      genres: genre ? ['Animation', genre] : ['Animation'],
+      searchTitles: names.map(titleText).filter(Boolean),
+      image: 'https://img.gogoanimes.org/poster-sm/w_200/h_267/' + slug + '.webp'
+    };
+  }
+
+  function loadIndex() {
+    if (index && indexExpires > Date.now()) return index;
+    indexExpires = Date.now() + 15 * 60 * 1000;
+    index = fetch(origin + 'index').then(response => {
+      if (!response.ok) throw new Error('Gogoanime is unavailable.');
+      return response.json();
+    }).then(data => {
+      if (!Array.isArray(data)) throw new Error('Gogoanime returned an invalid catalog.');
+      return data.map(row => row && Number.isInteger(row.i) && row.i > 0 && Number.isInteger(row.e) && row.e > 0 &&
+        typeof row.s === 'string' && row.s.endsWith('-' + row.i) ?
+        title(row.s, row.n, row.m === 1, [row.j].concat(Array.isArray(row.an) ? row.an.slice(0, 12) : [])) : null).filter(Boolean);
+    }).catch(error => {
+      index = null;
+      throw error;
+    });
+    return index;
+  }
+
+  function matching(items, query) {
+    if (!query) return items;
+    return items.map(item => ({item, score: catalog.match(item, query)})).filter(entry => entry.score >= 60)
+      .sort((a, b) => b.score - a.score).map(entry => entry.item);
+  }
+
+  function canBrowse(genre, query) {
+    return !genre || genre === 'Animation' || !query && genres.has(genre);
+  }
+
+  function pageOf(items, page, more) {
+    return {items, rankings: items.map(item => ({...item, key: item.id})), cursor: {page: page + 1}, more};
+  }
+
+  async function browsePage(genre, query, sort, cursor, signal) {
+    const page = cursor.page || 1;
+    if (query || sort === 'title' && !genres.has(genre)) {
+      const matches = matching(await loadIndex(), query);
+      return pageOf(matches.slice((page - 1) * 48, page * 48), page, matches.length > page * 48);
+    }
+    const section = genres.has(genre) ? 'genre/' + genres.get(genre) : sort === 'newest' ? 'new-season' : 'popular';
+    const response = await fetch(origin + section + '/' + page, {signal});
+    if (response.status === 404 && page > 1) return pageOf([], page, false);
+    if (!response.ok) throw new Error('Gogoanime is unavailable.');
+
+    const template = document.createElement('template');
+    template.innerHTML = await response.text();
+    const list = template.content.querySelector('main > div > section');
+    if (!list) throw new Error('Gogoanime returned an invalid listing.');
+    const items = Array.from(list.querySelectorAll('ul > li > a[href^="/watch/"]')).map(link => {
+      const path = /^\/watch\/([^/]+)\/$/.exec(link.getAttribute('href'));
+      const poster = link.querySelector('img[alt]');
+      return path && poster && title(path[1], poster.getAttribute('alt'), /\bMovie\b/.test(link.textContent), [], genre);
+    }).filter(Boolean);
+    const next = list.querySelector('a[href="/' + section + '/page/' + (page + 1) + '/"]');
+    return pageOf(items, page, Boolean(next));
+  }
+
+  async function find(query, signal) {
+    const topic = catalog.searchTopic(query);
+    if (topic) {
+      if ((topic.category && topic.category !== 'anime') || topic.origin || topic.service || !canBrowse(topic.genre, '')) return [];
+      return (await browsePage(topic.genre, '', 'trending', {}, signal)).items;
+    }
+    const items = await loadIndex();
+    return signal && signal.aborted ? [] : matching(items, query).slice(0, 48);
+  }
+
+  function playerPath(item) {
+    return typeof item.gogoanime === 'string' && slugPattern.test(item.gogoanime) ? '/player/gogoanime/' + item.gogoanime : '';
+  }
+
+  window.ZukiBoxGogoanime = {browsePage, canBrowse, find, playerPath};
+})();

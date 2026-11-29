@@ -5,6 +5,7 @@
   const addons = window.ZukiBoxAddons;
   const playback = window.ZukiBoxPlayback;
   const vidsrc = window.ZukiBoxVidSrc;
+  const gogoanime = window.ZukiBoxGogoanime;
   const tv = window.ZukiBoxTV;
   const liveTracks = window.ZukiBoxLiveTracks;
   const subtitles = window.ZukiBoxSubtitles;
@@ -200,8 +201,9 @@
     return mergeResults(all.filter(item => item.kind !== 'external'));
   }
   function catalogShelves() {
+    const anime = state.automatic.gogoanime || categoryItems('anime');
     return shelf('Free movies', categoryItems('movies').slice(0, 18), 'movies') +
-      shelf('Free anime', categoryItems('anime').slice(0, 18), 'anime') +
+      shelf('Free anime', anime.slice(0, 18), 'anime') +
       shelf('Free cartoons', categoryItems('cartoons').slice(0, 18), 'cartoons') +
       shelf('Free TV series', categoryItems('shows').slice(0, 18), 'series');
   }
@@ -363,14 +365,20 @@
     return catalog.norm(item.title) + '/' + (item.year || '');
   }
 
+  function browseGogoanime(view) {
+    return androidClient && view.tab === 'anime' && gogoanime.canBrowse(view.genre, view.query.trim());
+  }
+
   function browseItems(view) {
     const category = view.tab === 'series' ? 'shows' : view.tab;
-    const items = combinedCatalog(view.items).filter(item => item.category === category && item.kind !== 'live' &&
+    const gogo = browseGogoanime(view) && view.items.length > 0;
+    const items = (gogo ? view.items : combinedCatalog(view.items)).filter(item => item.category === category && item.kind !== 'live' &&
       catalog.hasGenre(item, view.genre) && (!view.query.trim() || catalog.match(item, view.query)));
-    const rank = item => view.ranks.get(playback.externalImdb(item)) ?? view.ranks.get(titleKey(item)) ?? Number.MAX_SAFE_INTEGER;
+    const rank = item => view.ranks.get(item.id) ?? view.ranks.get(playback.externalImdb(item)) ??
+      view.ranks.get(titleKey(item)) ?? Number.MAX_SAFE_INTEGER;
     const newest = (a, b) => (Number(b.year) || 0) - (Number(a.year) || 0);
     if (view.sort === 'title') return items.sort((a, b) => a.title.localeCompare(b.title));
-    if (view.sort === 'newest') return items.sort(newest);
+    if (view.sort === 'newest' && !gogo) return items.sort(newest);
     return items.sort((a, b) => rank(a) - rank(b) || (b.votes || 0) - (a.votes || 0) || newest(a, b));
   }
 
@@ -399,11 +407,16 @@
     if (state.tab === view.tab) refreshCatalog();
     const category = view.tab === 'series' ? 'shows' : view.tab;
     const query = view.query.trim();
+    const gogo = browseGogoanime(view);
+    const attempts = target !== undefined || gogo ? 3 : 1;
+    const wanted = gogo ? ((target || 0) + 1) * pageSize : (target || 0) * pageSize + 1;
     try {
-      for (let batch = 0; batch < (target === undefined ? 1 : 3); batch++) {
-        const result = await addons.limited(signal =>
-          addons.browsePage(category, view.genre, query, view.cursor, primaryAddons(), androidClient,
-            AbortSignal.any ? AbortSignal.any([signal, controller.signal]) : signal), 11000);
+      for (let batch = 0; batch < attempts; batch++) {
+        const result = await addons.limited(signal => {
+          const request = AbortSignal.any ? AbortSignal.any([signal, controller.signal]) : signal;
+          return gogo ? gogoanime.browsePage(view.genre, query, view.sort, view.cursor, request) :
+            addons.browsePage(category, view.genre, query, view.cursor, primaryAddons(), androidClient, request);
+        }, 11000);
         if (controller.signal.aborted) return;
         view.cursor = result.cursor;
         view.more = result.more;
@@ -415,12 +428,13 @@
         }
         view.items = mergeResults(view.items.concat(result.items));
         if (result.partial) view.notice = 'Some catalogs are unavailable. Next can try again.';
-        if (!view.more || result.partial || target !== undefined && browseItems(view).length > target * pageSize) break;
+        if (!view.more || result.partial || (gogo || target !== undefined) && browseItems(view).length >= wanted) break;
       }
       if (target !== undefined && browseItems(view).length > target * pageSize) view.page = target;
       else if (target !== undefined && !view.notice && view.more) view.notice = 'No more playable titles in this batch. Select Next to check further.';
     } catch (_) {
-      if (view.controller === controller) view.notice = 'Online catalogs are unavailable. Select Next to retry.';
+      if (view.controller === controller) view.notice = gogo ? 'Gogoanime is unavailable. Select Next to retry.' :
+        'Online catalogs are unavailable. Select Next to retry.';
     } finally {
       if (view.controller === controller) {
         view.busy = false;
@@ -445,7 +459,9 @@
     const view = browseViews[state.tab];
     const target = view.page + direction;
     if (target < 0) return;
-    if (target * pageSize >= browseItems(view).length) { loadBrowse(view, target); return; }
+    const count = browseItems(view).length;
+    const needsGogoPage = direction > 0 && browseGogoanime(view) && view.more && count < (target + 1) * pageSize;
+    if (target * pageSize >= count || needsGogoPage) { loadBrowse(view, target); return; }
     view.page = target;
     refreshCatalog();
     focusPage('catalog-page', direction);
@@ -586,10 +602,12 @@
 
   function sourceRank(item) {
     if (item.kind === 'live') return tv.audioRank(item);
+    if (item.gogoanime) return 6;
+    if (item.vidsrc) return 5;
     if (item.kind === 'collection') return 4;
     if (item.streams && item.streams.length && item.streams.every(stream => stream.native)) return 2.5;
     if (item.direct || item.kind === 'archive' || item.kind === 'blender') return 3;
-    return item.vidsrc ? 2 : 1;
+    return 1;
   }
   function mergeResults(items) {
     const groups = [];
@@ -605,8 +623,11 @@
       const year = item.year || (suffix ? suffix[1] : '');
       const key = [catalog.norm(title), item.category, live ? item.country : ''].join('|');
       const matches = titles.get(key) || [];
-      let group = imdb.get(externalId) || matches.find(match => (!match.year || !year || match.year === year) &&
-        (!match.externalId || !externalId || match.externalId === externalId));
+      let group = imdb.get(externalId) || matches.find(match => {
+        const anime = match.sources.get('Gogoanime');
+        return (!match.year || !year || match.year === year) && (!match.externalId || !externalId || match.externalId === externalId) &&
+          (!item.gogoanime || !anime || anime.id === item.id);
+      });
       if (!group) {
         group = {year, externalId, votes: 0, service: '', sources: new Map()};
         groups.push(group);
@@ -714,7 +735,10 @@
     requests.push(metadata.then(listings => cancelled ? [] : addons.find(primaryAddons(), query, signal, listings, publish)));
     requests.push(builtInAddons.then(() => cancelled ? [] : addons.findMovieBox(primaryAddons(), query, signal, publish, androidClient)));
     requests.push(findSupplemental(query, signal, publish));
-    if (androidClient) requests.push(addons.findIndexed(query, signal, metadata, publish));
+    if (androidClient) {
+      requests.push(addons.findIndexed(query, signal, metadata, publish));
+      requests.push(gogoanime.find(query, signal));
+    }
     const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), 22000); });
     const settled = requests.map(request => Promise.race([request.catch(() => null), timeout]).then(items => {
       publish(items);
@@ -768,6 +792,10 @@
     sources.publisherCatalog(items => publish('publishers', items)).catch(() => {});
     addons.limited(signal => sources.nasaCatalog('', signal), 9000).then(items => publish('nasa', items)).catch(() => {});
     addons.limited(sources.blenderCatalog, 9000).then(items => publish('blender', items)).catch(() => {});
+    if (androidClient) {
+      addons.limited(signal => gogoanime.browsePage('', '', 'trending', {}, signal), 10000)
+        .then(({items}) => { if (items.length) publish('gogoanime', items); }).catch(() => {});
+    }
     ['movies', 'cartoons'].forEach(category => {
       addons.limited(signal => catalog.searchArchive('', signal, category), 8500).then(items => {
         state.library[category] = items;
@@ -1002,8 +1030,8 @@
   }
 
   function playItem(item) {
-    if (!item.vidsrc) { openModal('player', item); return; }
-    const path = androidClient && vidsrc.playerPath(item);
+    if (!item.vidsrc && !item.gogoanime) { openModal('player', item); return; }
+    const path = androidClient && (item.gogoanime ? gogoanime.playerPath(item) : vidsrc.playerPath(item));
     if (path) {
       providerSelection = {item, focus: focusAnchor()};
       location.assign(path);
@@ -2251,10 +2279,12 @@
       }
       case 'catalog-sort': {
         const view = browseViews[state.tab];
+        if (view.sort === button.dataset.sort) break;
         view.sort = button.dataset.sort;
         view.page = 0;
         browse.querySelectorAll('[data-sort]').forEach(option => option.setAttribute('aria-pressed', String(option === button)));
-        refreshCatalog();
+        if (browseGogoanime(view)) resetBrowse(view, 0);
+        else refreshCatalog();
         break;
       }
       case 'catalog-page': turnCatalogPage(Number(button.dataset.step)); break;
