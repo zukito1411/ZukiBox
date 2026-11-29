@@ -13,7 +13,7 @@
         android:usesCleartextTraffic="false">
         <activity
             android:name="com.zukito.zukibox.MainActivity"
-            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize"
             android:exported="true"
             android:screenOrientation="portrait">
             <intent-filter>

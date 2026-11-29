@@ -47,7 +47,7 @@ Every push to `main` queues one release containing both signed APKs. Both APKs u
 | Build | APK | Android package | Orientation |
 | --- | --- | --- | --- |
 | Android TV and Google TV | `Zukibox-TV-{version}.apk` | com.zukito.zukibox | Landscape |
-| ZukiBox Mobile | `ZukiBox-Mobile({version}).apk` | com.zukito.zukibox.mobile | Portrait |
+| ZukiBox Mobile | `ZukiBox-Mobile({version}).apk` | com.zukito.zukibox.mobile | Portrait browsing, landscape playback |
 
 The workflow restores ZukiBox’s permanent signing key from a draft release visible to users with repository write access. Keep that draft private and retain it for future updates. The first workflow generates a ZukiBox-specific key unless all four optional Actions secrets are configured beforehand.
 

@@ -58,6 +58,20 @@
   let nativeMetadata;
   let lastFocus;
   let providerSelection;
+  let playbackPort;
+
+  function reportPlaybackView() {
+    if (playbackPort) playbackPort.postMessage(state.modal === 'player' ? 'watching' : 'browsing');
+  }
+
+  if (androidClient) {
+    window.addEventListener('message', event => {
+      if (event.source !== null || event.data !== 'zukibox-playback' || event.ports.length !== 1) return;
+      if (playbackPort) playbackPort.close();
+      playbackPort = event.ports[0];
+      reportPlaybackView();
+    });
+  }
 
   function load() {
     try {
@@ -876,6 +890,7 @@
       state.refreshOnClose = true;
     }
     state.modal = kind;
+    reportPlaybackView();
     overlay.hidden = false;
     overlay.scrollTop = 0;
     if (kind === 'detail') showDetail(item);
@@ -895,6 +910,7 @@
     overlay.hidden = true;
     overlay.innerHTML = '';
     state.modal = '';
+    reportPlaybackView();
     state.refreshOnClose = false;
     [navbar, browse, footer].forEach(element => element.removeAttribute('inert'));
     document.body.style.overflow = '';
@@ -2045,6 +2061,7 @@
       providerSelection = null;
       restoreFocus(selection && selection.focus || lastFocus);
       if (embedRejected && selection) openModal('player', selection.item);
+      else if (embedRejected) reportPlaybackView();
     },
     takeNativeRequest() {
       const request = nativeRequest;

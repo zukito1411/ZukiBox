@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
@@ -17,6 +18,8 @@ import android.view.WindowInsetsController;
 import android.webkit.DownloadListener;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebMessage;
+import android.webkit.WebMessagePort;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -52,11 +55,15 @@ public final class MainActivity extends Activity {
     private View fullscreenView;
     private WebChromeClient.CustomViewCallback fullscreenCallback;
     private boolean ready;
+    private boolean mobileBuild;
+    private boolean webPlayerOpen;
+    private WebMessagePort playbackPort;
 
     @Override
     @SuppressLint("SetJavaScriptEnabled")
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        mobileBuild = "com.zukito.zukibox.mobile".equals(getPackageName());
         officialFeeds = new OfficialCatalogFeeds(getAssets());
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
@@ -103,11 +110,14 @@ public final class MainActivity extends Activity {
 
             @Override
             public void onPageFinished(WebView view, String url) {
-                if (!ready && isApp(Uri.parse(url))) {
+                Uri uri = Uri.parse(url);
+                if (!isApp(uri)) return;
+                if (!ready) {
                     ready = true;
                     if (!web.hasFocus()) web.requestFocus();
                     evaluate("window.ZukiBoxRemote && window.ZukiBoxRemote.restoreFocus()");
                 }
+                if (mobileBuild && "/index.html".equals(uri.getPath())) connectPlaybackPort(view);
             }
         });
 
@@ -122,6 +132,32 @@ public final class MainActivity extends Activity {
         }
         web.loadUrl(home.build().toString());
         hideSystemBars();
+    }
+
+    private void connectPlaybackPort(WebView view) {
+        if (playbackPort != null) playbackPort.close();
+        WebMessagePort[] ports = view.createWebMessageChannel();
+        playbackPort = ports[0];
+        playbackPort.setWebMessageCallback(new WebMessagePort.WebMessageCallback() {
+            @Override
+            public void onMessage(WebMessagePort port, WebMessage message) {
+                if (!ready || port != playbackPort) return;
+                String data = message.getData();
+                if (!"watching".equals(data) && !"browsing".equals(data)) return;
+                webPlayerOpen = "watching".equals(data);
+                updatePlaybackOrientation();
+            }
+        });
+        view.postWebMessage(new WebMessage("zukibox-playback", new WebMessagePort[]{ports[1]}),
+                Uri.parse("https://" + ASSET_HOST));
+    }
+
+    private void updatePlaybackOrientation() {
+        if (!mobileBuild || !ready || isFinishing()) return;
+        boolean watching = webPlayerOpen || providerWeb != null || nativePlayer != null || fullscreenView != null;
+        int orientation = watching ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+        if (getRequestedOrientation() != orientation) setRequestedOrientation(orientation);
     }
 
     private static boolean isApp(Uri uri) {
@@ -194,6 +230,7 @@ public final class MainActivity extends Activity {
                 root.addView(view, matchParent());
                 view.setFocusableInTouchMode(true);
                 view.requestFocus();
+                updatePlaybackOrientation();
                 hideSystemBars();
             }
 
@@ -276,6 +313,7 @@ public final class MainActivity extends Activity {
         root.addView(providerPointer, matchParent());
         providerWeb.setFocusableInTouchMode(true);
         providerWeb.requestFocus();
+        updatePlaybackOrientation();
         providerWeb.loadUrl(new Uri.Builder().scheme("https").authority(PLAYER_HOST).path("/provider-player.html")
                 .appendQueryParameter("video", path.substring("/player".length())).build().toString());
     }
@@ -311,6 +349,8 @@ public final class MainActivity extends Activity {
         web.setVisibility(View.VISIBLE);
         web.requestFocus();
         evaluate("window.ZukiBoxRemote && window.ZukiBoxRemote.providerClosed(" + embedRejected + ")");
+        // When the provider hands off to the inline player, let that view report the new state.
+        if (!embedRejected) updatePlaybackOrientation();
         hideSystemBars();
     }
 
@@ -339,6 +379,7 @@ public final class MainActivity extends Activity {
                         nativePlayer = player;
                         web.setVisibility(View.INVISIBLE);
                         root.addView(player, matchParent());
+                        updatePlaybackOrientation();
                         player.begin();
                         hideSystemBars();
                         return;
@@ -374,6 +415,7 @@ public final class MainActivity extends Activity {
         nativePlayer = null;
         web.setVisibility(View.VISIBLE);
         web.requestFocus();
+        updatePlaybackOrientation();
         hideSystemBars();
     }
 
@@ -509,6 +551,7 @@ public final class MainActivity extends Activity {
             providerWeb.requestFocus();
         }
         if (callback != null) callback.onCustomViewHidden();
+        updatePlaybackOrientation();
         hideSystemBars();
     }
 
@@ -558,6 +601,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         ready = false;
+        if (playbackPort != null) playbackPort.close();
         closeNativePlayer();
         closeProviderPlayer(false);
         closeFullscreenView();
