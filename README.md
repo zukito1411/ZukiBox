@@ -30,7 +30,7 @@ Built-in discovery also checks Streaming Catalogs and Ultimate Smart Subs when t
 
 Open **TV** and choose **Live channels**, **Cable Channels**, or **TV shows**. The country defaults to the device’s time zone or region. The country menu also offers **All countries** and remembers your selection.
 
-Live and cable channels use the IPTV-org channel, feed, and stream indexes along with bundled public streams. Cable Channels puts feeds that list English audio first. **English only** filters to those feeds. National Geographic links open the broadcaster’s site, where availability depends on the region or provider.
+Live and cable channels use the IPTV-org channel, feed, and stream indexes along with bundled public streams. Cable Channels puts English feeds first, followed by mixed-language feeds that list English. **English only** shows feeds listed with English as their sole language. National Geographic links open the broadcaster’s site, where availability depends on the region or provider.
 
 For live playback, ZukiBox selects an English audio rendition when the stream offers one. **Audio** switches among available languages. **Captions** uses the broadcaster’s timed subtitle or closed-caption tracks. Caption availability and timing come from the live stream.
 

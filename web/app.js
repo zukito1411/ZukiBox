@@ -448,7 +448,7 @@
       .sort((a, b) => (b.votes || 0) - (a.votes || 0) || (Number(b.year) || 0) - (Number(a.year) || 0));
     const cable = state.tvMode === 'cable';
     const channels = channelsFor(cable ? 'world' : country).filter(item => Boolean(item.cable) === cable);
-    return channels.filter(item => !cable || !data.tvEnglishOnly || tv.audioRank(item) === 2)
+    return channels.filter(item => !cable || !data.tvEnglishOnly || tv.listsEnglishOnly(item))
       .sort((a, b) => (cable ? tv.audioRank(b) - tv.audioRank(a) : 0) ||
         Number(tv.showMatches(b, country)) - Number(tv.showMatches(a, country)) || a.title.localeCompare(b.title));
   }
@@ -472,7 +472,7 @@
       (loading ? '<p class="status" role="status">Checking the global channel directory…</p>' :
         mode !== 'shows' && state.tvNotice ? '<p class="status" role="status">' + esc(state.tvNotice) + '</p>' : '') +
       (!items.length && !loading ? '<p class="empty">' +
-        (cable && data.tvEnglishOnly ? 'No feeds list English audio for this view.' :
+        (cable && data.tvEnglishOnly ? 'No feeds list English as their only audio language.' :
           mode === 'shows' ? 'No free shows listed for this country.' : 'No public channels found for this selection.') + '</p>' : '') +
       resultPages(items, state.tvPage, 'tv-page', false, false) + '</section>';
   }

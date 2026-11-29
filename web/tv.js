@@ -120,7 +120,12 @@
   }
   function audioRank(item) {
     const languages = item.languages || [];
-    return languages.some(english) ? 2 : languages.length ? 0 : 1;
+    if (!languages.length) return 1;
+    if (languages.every(english)) return 3;
+    return languages.some(english) ? 2 : 0;
+  }
+  function listsEnglishOnly(item) {
+    return audioRank(item) === 3;
   }
   function languageName(code) {
     if (english(code)) return 'English';
@@ -225,5 +230,6 @@
     });
   }
   window.ZukiBoxTV = {loadRegions, countries: () => regions.countries, defaultCountry, nameFor, known, load, loadRegional,
-    showMatches, english, audioRank, languageName, audioLabel, broadcasterOptions: () => broadcasterOptions.map(channel)};
+    showMatches, english, audioRank, listsEnglishOnly, languageName, audioLabel,
+    broadcasterOptions: () => broadcasterOptions.map(channel)};
 })();
