@@ -17,7 +17,6 @@
         <!-- The provider expects its standard embed. MainActivity isolates this player in a separate WebView. -->
         <iframe id="source" title="VidSrc player" tabindex="-1" allow="autoplay; fullscreen" allowfullscreen></iframe>
       </div>
-      <button class="source-play" id="start-play" aria-label="Play" data-player-chrome hidden></button>
       <div class="dialog-head" data-player-chrome>
         <button class="action close" id="back">Back to ZukiBox</button>
       </div>
@@ -32,8 +31,8 @@
           <button class="action primary" id="play" hidden>Play</button>
           <button class="action" id="rewind" hidden>−10 sec</button>
           <button class="action" id="forward" hidden>+10 sec</button>
-          <button class="action" id="source-controls">Source controls</button>
-          <button class="action" id="retry" hidden>Try again</button>
+          <button class="action" id="source-controls" aria-label="VidSrc controls for captions, quality, and speed" disabled>VidSrc controls</button>
+          <button class="action" id="alternate">Other sources</button>
         </div>
       </div>
     </section>

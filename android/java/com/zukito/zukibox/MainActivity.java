@@ -20,6 +20,7 @@ import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebMessage;
 import android.webkit.WebMessagePort;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -50,6 +51,7 @@ public final class MainActivity extends Activity {
     private WebView providerWeb;
     private FrameLayout providerPanel;
     private ProviderPointer providerPointer;
+    private int providerInputGeneration;
     private NativeVideoPlayer nativePlayer;
     private OfficialCatalogFeeds officialFeeds;
     private View fullscreenView;
@@ -225,7 +227,10 @@ public final class MainActivity extends Activity {
                 }
                 fullscreenView = view;
                 fullscreenCallback = callback;
-                if (providerPointer != null) providerPointer.hide();
+                if (providerPointer != null) {
+                    providerInputGeneration++;
+                    providerPointer.hide();
+                }
                 (providerPanel == null ? web : providerPanel).setVisibility(View.INVISIBLE);
                 root.addView(view, matchParent());
                 view.setFocusableInTouchMode(true);
@@ -244,6 +249,7 @@ public final class MainActivity extends Activity {
     @SuppressLint("SetJavaScriptEnabled")
     private void showProviderPlayer(String path) {
         if (providerWeb != null || nativePlayer != null || fullscreenView != null) return;
+        String videoPath = path.substring("/player".length());
         providerWeb = new WebView(this);
         providerWeb.setBackgroundColor(Color.BLACK);
         WebSettings settings = providerWeb.getSettings();
@@ -267,13 +273,10 @@ public final class MainActivity extends Activity {
                 Uri uri = request.getUrl();
                 if (handleEmbedRejection(view, request)) return true;
                 if (request.isForMainFrame()) {
-                    if (view == providerWeb && isPlayer(uri) && "/exit".equals(uri.getEncodedPath())
-                            && uri.getQuery() == null && uri.getFragment() == null) view.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (view == providerWeb) closeProviderPlayer(false);
-                        }
-                    });
+                    if (view == providerWeb && isPlayer(uri) && "/control".equals(uri.getEncodedPath())
+                            && "GET".equals(request.getMethod()) && uri.getQuery() == null && uri.getFragment() == null) {
+                        handleProviderAction(view);
+                    }
                     return true;
                 }
                 return !"https".equals(uri.getScheme()) || isApp(uri) || isPlayer(uri);
@@ -302,6 +305,25 @@ public final class MainActivity extends Activity {
                     default: return missingAsset();
                 }
             }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                reportEmbedFailure(view, request, error.getErrorCode() != ERROR_FAILED_SSL_HANDSHAKE);
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
+                int status = response.getStatusCode();
+                reportEmbedFailure(view, request, status == 408 || status == 429 || status >= 500);
+            }
+
+            private void reportEmbedFailure(WebView view, WebResourceRequest request, boolean transientFailure) {
+                Uri url = request.getUrl();
+                if (view == providerWeb && isProviderRequest(request) && ("/embed" + videoPath).equals(url.getEncodedPath())) {
+                    view.evaluateJavascript("window.ZukiBoxRemote && window.ZukiBoxRemote.embedFailed("
+                            + JSONObject.quote(url.toString()) + "," + transientFailure + ")", null);
+                }
+            }
         });
 
         providerPanel = new FrameLayout(this);
@@ -315,26 +337,56 @@ public final class MainActivity extends Activity {
         providerWeb.requestFocus();
         updatePlaybackOrientation();
         providerWeb.loadUrl(new Uri.Builder().scheme("https").authority(PLAYER_HOST).path("/provider-player.html")
-                .appendQueryParameter("video", path.substring("/player".length())).build().toString());
+                .appendQueryParameter("video", videoPath).build().toString());
+    }
+
+    private static boolean isProviderRequest(WebResourceRequest request) {
+        Uri uri = request.getUrl();
+        return !request.isForMainFrame() && "GET".equals(request.getMethod()) && "https".equals(uri.getScheme())
+                && PROVIDER_HOST.equals(uri.getHost()) && uri.getUserInfo() == null
+                && (uri.getPort() == -1 || uri.getPort() == 443);
     }
 
     private boolean handleEmbedRejection(WebView view, WebResourceRequest request) {
-        Uri uri = request.getUrl();
-        if (request.isForMainFrame() || !"GET".equals(request.getMethod()) || !"https".equals(uri.getScheme())
-                || !PROVIDER_HOST.equals(uri.getHost()) || uri.getUserInfo() != null
-                || (uri.getPort() != -1 && uri.getPort() != 443) || !"/sandbox.php".equals(uri.getEncodedPath())) {
-            return false;
-        }
+        if (!isProviderRequest(request) || !"/sandbox.php".equals(request.getUrl().getEncodedPath())) return false;
+        scheduleAlternatePlayer(view);
+        return true;
+    }
+
+    private void scheduleAlternatePlayer(WebView view) {
         view.post(new Runnable() {
             @Override
             public void run() {
                 if (view == providerWeb) closeProviderPlayer(true);
             }
         });
-        return true;
     }
 
-    private void closeProviderPlayer(boolean embedRejected) {
+    private void handleProviderAction(WebView view) {
+        // Read the pending action from the bundled page. A frame navigation alone cannot request one.
+        view.evaluateJavascript("window.ZukiBoxRemote && window.ZukiBoxRemote.takeAction()", new ValueCallback<String>() {
+            @Override
+            public void onReceiveValue(String result) {
+                if (view != providerWeb || result == null) return;
+                try {
+                    JSONObject action = new JSONObject(result);
+                    String name = action.optString("name");
+                    if ("back".equals(name)) closeProviderPlayer(false);
+                    else if ("alternate".equals(name)) {
+                        closeProviderPlayer(true, action.optInt("position"), action.optInt("duration"));
+                    } else if (fullscreenView == null && "play".equals(name)) providerPointer.pressPlay(view);
+                } catch (JSONException ignored) {
+                    // No pending action in the bundled page.
+                }
+            }
+        });
+    }
+
+    private void closeProviderPlayer(boolean useAlternate) {
+        closeProviderPlayer(useAlternate, 0, 0);
+    }
+
+    private void closeProviderPlayer(boolean useAlternate, int position, int duration) {
         if (providerWeb == null) return;
         closeFullscreenView();
         providerPointer.hide();
@@ -348,9 +400,9 @@ public final class MainActivity extends Activity {
         providerPanel = null;
         web.setVisibility(View.VISIBLE);
         web.requestFocus();
-        evaluate("window.ZukiBoxRemote && window.ZukiBoxRemote.providerClosed(" + embedRejected + ")");
+        evaluate("window.ZukiBoxRemote && window.ZukiBoxRemote.providerClosed(" + useAlternate + "," + position + "," + duration + ")");
         // When the provider hands off to the inline player, let that view report the new state.
-        if (!embedRejected) updatePlaybackOrientation();
+        if (!useAlternate) updatePlaybackOrientation();
         hideSystemBars();
     }
 
@@ -370,9 +422,10 @@ public final class MainActivity extends Activity {
                                 }
 
                                 @Override
-                                public void closed(int position, int duration, boolean fallback) {
+                                public void closed(int position, int duration, boolean fallback, int qualityHeight) {
                                     closeNativePlayer();
-                                    evaluate("window.ZukiBoxRemote.nativeClosed(" + position + "," + duration + "," + fallback + ")");
+                                    evaluate("window.ZukiBoxRemote.nativeClosed(" + position + "," + duration + ","
+                                            + fallback + "," + qualityHeight + ")");
                                 }
                             });
                     if (player.hasSources()) {
@@ -431,7 +484,8 @@ public final class MainActivity extends Activity {
             return true;
         }
         String key = remoteKey(keyCode);
-        if (!ready || nativePlayer != null || key == null || event.isAltPressed() || event.isCtrlPressed()) {
+        if (!ready || nativePlayer != null || key == null || event.isAltPressed() || event.isCtrlPressed()
+                || (providerWeb == null && isScrollKey(key))) {
             return super.dispatchKeyEvent(event);
         }
         boolean pressed = event.getAction() == KeyEvent.ACTION_DOWN;
@@ -439,11 +493,12 @@ public final class MainActivity extends Activity {
         if (fullscreenView != null) {
             if (providerPointer == null) return super.dispatchKeyEvent(event);
             if (isPointerKey(key)) {
-                if (pressed) providerPointer.handleKey(fullscreenView, key, repeat);
+                if (pressed && "Captions".equals(key)) {
+                    if (!repeat) providerPointer.showSettings(fullscreenView);
+                } else if (pressed) providerPointer.handleKey(fullscreenView, key, repeat);
                 return true;
             }
-            if (!"Menu".equals(key)) return super.dispatchKeyEvent(event);
-            if (pressed) closeFullscreenView();
+            if (pressed && "Menu".equals(key)) closeFullscreenView();
         }
         if (pressed) {
             String command = "window.ZukiBoxRemote && window.ZukiBoxRemote.key('" + key + "', " + repeat + ")";
@@ -454,30 +509,30 @@ public final class MainActivity extends Activity {
     }
 
     private static boolean isPointerKey(String key) {
-        return key.startsWith("Arrow") || "Enter".equals(key) || "Captions".equals(key);
+        return key.startsWith("Arrow") || "Enter".equals(key) || "Captions".equals(key) || isScrollKey(key);
+    }
+
+    private static boolean isScrollKey(String key) {
+        return "PageUp".equals(key) || "PageDown".equals(key);
     }
 
     private void dispatchProviderKey(String command, String key, boolean repeat) {
         WebView current = providerWeb;
-        boolean canStart = "Enter".equals(key) || "MediaPlay".equals(key) || "MediaPlayPause".equals(key);
-        boolean menu = "Menu".equals(key);
-        if (!isPointerKey(key) && !canStart && !menu) {
+        if ("Menu".equals(key)) {
+            providerInputGeneration++;
+            providerPointer.hide();
+        }
+        if (!isPointerKey(key)) {
             current.evaluateJavascript(command, null);
             return;
         }
+        int generation = providerInputGeneration;
         current.evaluateJavascript(command, new ValueCallback<String>() {
             @Override
             public void onReceiveValue(String handled) {
-                if (current != providerWeb || fullscreenView != null) return;
-                if (menu) {
-                    providerPointer.hide();
-                } else if (canStart && "\"source-play\"".equals(handled)) {
-                    providerPointer.pressPlay(current);
-                } else if ("\"show-source-pointer\"".equals(handled)) {
-                    providerPointer.reveal(current);
-                } else if ("\"source-pointer\"".equals(handled)) {
-                    providerPointer.handleKey(current, key, repeat);
-                }
+                if (current != providerWeb || fullscreenView != null || generation != providerInputGeneration) return;
+                if ("\"source-settings\"".equals(handled)) providerPointer.showSettings(current);
+                else if ("\"source-pointer\"".equals(handled)) providerPointer.handleKey(current, key, repeat);
             }
         });
     }
@@ -500,6 +555,10 @@ public final class MainActivity extends Activity {
             case KeyEvent.KEYCODE_MEDIA_REWIND: return "MediaRewind";
             case KeyEvent.KEYCODE_MENU: return "Menu";
             case KeyEvent.KEYCODE_CAPTIONS: return "Captions";
+            case KeyEvent.KEYCODE_PAGE_UP:
+            case KeyEvent.KEYCODE_CHANNEL_UP: return "PageUp";
+            case KeyEvent.KEYCODE_PAGE_DOWN:
+            case KeyEvent.KEYCODE_CHANNEL_DOWN: return "PageDown";
             default: return null;
         }
     }
@@ -511,7 +570,15 @@ public final class MainActivity extends Activity {
             return;
         }
         if (providerWeb != null) {
-            closeProviderPlayer(false);
+            WebView current = providerWeb;
+            providerInputGeneration++;
+            providerPointer.hide();
+            current.evaluateJavascript("window.ZukiBoxRemote && window.ZukiBoxRemote.back()", new ValueCallback<String>() {
+                @Override
+                public void onReceiveValue(String handled) {
+                    if (current == providerWeb && !"true".equals(handled)) closeProviderPlayer(false);
+                }
+            });
             return;
         }
         if (nativePlayer != null) {
@@ -560,6 +627,7 @@ public final class MainActivity extends Activity {
         evaluate("window.ZukiBoxRemote && window.ZukiBoxRemote.pause()");
         web.onPause();
         if (providerWeb != null) {
+            providerInputGeneration++;
             providerPointer.hide();
             providerWeb.evaluateJavascript("window.ZukiBoxRemote && window.ZukiBoxRemote.pause()", null);
             providerWeb.onPause();
@@ -572,7 +640,10 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (web != null) web.onResume();
-        if (providerWeb != null) providerWeb.onResume();
+        if (providerWeb != null) {
+            providerWeb.onResume();
+            providerWeb.evaluateJavascript("window.ZukiBoxRemote && window.ZukiBoxRemote.resume()", null);
+        }
         hideSystemBars();
     }
 

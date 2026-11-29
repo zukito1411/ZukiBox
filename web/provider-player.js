@@ -6,12 +6,12 @@
   const video = /^\/(movie\/(tt\d{7,12})|tv\/(tt\d{7,12})\/(\d{1,5})\/(\d{1,5}))$/.exec(route);
   const get = id => document.getElementById(id);
   const stage = get('stage');
-  const frame = get('source');
+  let frame = get('source');
   const back = get('back');
-  const startPlay = get('start-play');
   const play = get('play');
   const source = get('source-controls');
-  const retry = get('retry');
+  const alternate = get('alternate');
+  const notice = get('status');
   const seek = get('seek');
   const {mount, time} = window.ZukiBoxPlayerControls;
   let frameReady = false;
@@ -22,11 +22,19 @@
   let scrubbing = false;
   let position = 0;
   let duration = 0;
-  let startup;
+  let loadTimer;
+  let loadRetries = 0;
+  let retryingLoad = false;
+  let playbackTimer;
+  let retryingPlayback = false;
+  let playRequested = false;
+  let suspended = false;
+  let leaving = false;
+  let pendingAction;
   const controls = mount(stage, source, () => playing && !usingSourceControls && !scrubbing);
 
   function send(action) {
-    if (video) frame.contentWindow.postMessage({player: true, action}, origin);
+    if (video && frame.contentWindow) frame.contentWindow.postMessage({player: true, action}, origin);
   }
 
   function syncTimeline() {
@@ -49,12 +57,14 @@
   }
 
   function useSourceControls() {
-    if (!video || usingSourceControls) return;
+    if (!frameReady) return false;
+    if (usingSourceControls) return true;
     usingSourceControls = true;
     scrubbing = false;
     const focusedInSource = document.activeElement === frame;
     controls.hide(focusedInSource);
     if (!focusedInSource) frame.focus({preventScroll: true});
+    return true;
   }
 
   function wakeControls() {
@@ -66,97 +76,138 @@
     usingSourceControls = false;
     controls.show();
     if (returningFromSource || document.activeElement === frame || document.activeElement === stage) {
-      (connected ? play : startPlay).focus();
+      (play.hidden ? back : play).focus({preventScroll: true});
     }
   }
 
-  function waitForPlayback() {
-    clearTimeout(startup);
-    startup = setTimeout(() => {
-      if (started) return;
-      get('status').textContent = 'This stream hasn’t started. Try again or go back to choose another source.';
-      retry.hidden = false;
-    }, 16000);
+  function backFromSource() {
+    if (!usingSourceControls && !stage.classList.contains('controls-hidden')) return false;
+    showControls();
+    return true;
+  }
+
+  function requestAction(action) {
+    if (leaving) return;
+    if (action !== 'play') {
+      leaving = true;
+      clearTimeout(loadTimer);
+      clearTimeout(playbackTimer);
+      if (action === 'alternate') notice.textContent = 'Checking other sources…';
+    }
+    pendingAction = {name: action, position: Math.floor(position), duration: Math.floor(duration)};
+    location.assign('/control');
+  }
+
+  function retryLoad() {
+    if (retryingLoad || leaving) return;
+    clearTimeout(loadTimer);
+    if (loadRetries >= 2 || playRequested || started) { requestAction('alternate'); return; }
+    retryingLoad = true;
+    loadRetries++;
+    frameReady = false;
+    play.hidden = true;
+    source.disabled = true;
+    notice.textContent = 'Reconnecting to VidSrc…';
+    showControls();
+    loadTimer = setTimeout(start, loadRetries * 1000);
+  }
+
+  function watchPlayback(delay) {
+    clearTimeout(playbackTimer);
+    if (suspended || leaving) return;
+    playbackTimer = setTimeout(() => {
+      if (retryingPlayback) { requestAction('alternate'); return; }
+      retryingPlayback = true;
+      notice.textContent = 'Reconnecting to VidSrc…';
+      send('play');
+      watchPlayback(16000);
+    }, delay);
   }
 
   function start() {
-    if (!video) return;
-    frameReady = connected = playing = started = scrubbing = false;
-    position = duration = 0;
-    play.hidden = retry.hidden = true;
-    startPlay.hidden = false;
-    get('status').textContent = 'Loading source…';
-    syncTimeline();
-    showControls();
-    startPlay.focus();
-    waitForPlayback();
-    frame.src = origin + '/embed' + route + '?autoplay=1&ds_lang=en%2Ceng';
+    retryingLoad = false;
+    notice.textContent = 'Loading VidSrc…';
+    stage.focus({preventScroll: true});
+    loadTimer = setTimeout(retryLoad, 16000);
+
+    const next = frame.cloneNode(false);
+    next.addEventListener('load', () => {
+      if (next !== frame || connected || retryingLoad || leaving) return;
+      frameReady = true;
+      clearTimeout(loadTimer);
+      play.hidden = false;
+      source.disabled = false;
+      notice.textContent = 'Press Play or select Play in VidSrc.';
+      if (document.activeElement === stage) play.focus({preventScroll: true});
+    }, {once: true});
+    const url = new URL(origin + '/embed' + route);
+    url.search = 'autoplay=1&ds_lang=en%2Ceng';
+    if (loadRetries) url.searchParams.set('zukibox_attempt', String(loadRetries));
+    next.src = url.href;
+    frame.replaceWith(next);
+    frame = next;
+  }
+
+  function waitForStart() {
+    playRequested = true;
+    watchPlayback(16000);
   }
 
   function pressSourcePlay() {
-    if (!frameReady) return true;
-    useSourceControls();
-    waitForPlayback();
-    return 'source-play';
+    if (!useSourceControls()) return;
+    waitForStart();
+    requestAction('play');
   }
 
-  frame.addEventListener('load', () => {
-    if (!frame.hasAttribute('src') || connected) return;
-    frameReady = true;
-    clearTimeout(startup);
-    retry.hidden = true;
-    get('status').textContent = 'Press OK or tap Play.';
-  });
-
   window.addEventListener('message', event => {
-    if (!video || event.origin !== origin || event.source !== frame.contentWindow) return;
+    if (!video || leaving || retryingLoad || event.origin !== origin || event.source !== frame.contentWindow) return;
     const message = event.data;
     if (!message || message.type !== 'PLAYER_EVENT' || !message.data) return;
     const {player_info: info, player_status: status, player_progress: progress, player_duration: length} = message.data;
     if (!info || info.imdb !== (video[2] || video[3]) ||
-        video[3] && (Number(info.season) !== Number(video[4]) || Number(info.episode) !== Number(video[5])) ||
+        (video[3] && (Number(info.season) !== Number(video[4]) || Number(info.episode) !== Number(video[5]))) ||
         !['playing', 'paused', 'seeked', 'completed'].includes(status)) return;
     const wasPlaying = playing;
     const first = !connected;
     connected = true;
+    frameReady = true;
+    source.disabled = false;
+    clearTimeout(loadTimer);
     if (status !== 'seeked') playing = status === 'playing';
+    if (status === 'paused' || status === 'completed') playRequested = false;
     const justStarted = playing && !started;
     started = started || playing;
-    const focusedStart = document.activeElement === startPlay;
-    startPlay.hidden = true;
     play.hidden = false;
-    if (started) {
-      clearTimeout(startup);
-      get('status').textContent = '';
-      retry.hidden = true;
+    const advanced = Number.isFinite(progress) && progress > position + .1;
+    if (!playing || !wasPlaying || advanced || status === 'seeked') {
+      retryingPlayback = false;
+      notice.textContent = '';
+      if (playing) watchPlayback(30000);
+      else clearTimeout(playbackTimer);
     }
     play.textContent = playing ? 'Pause' : 'Play';
     if (Number.isFinite(length) && length > 0) duration = length;
     if (Number.isFinite(progress) && progress >= 0) position = progress;
     syncTimeline();
     if (justStarted) useSourceControls();
-    else if (!usingSourceControls && (first || wasPlaying !== playing)) {
-      controls.show();
-      if (focusedStart) play.focus();
-    }
+    else if (!usingSourceControls && (first || wasPlaying !== playing)) controls.show();
   });
 
   window.addEventListener('blur', () => {
     // A click in the iframe can update activeElement after the outer window blurs.
     setTimeout(() => {
-      if (document.activeElement === frame) useSourceControls();
+      if (document.activeElement !== frame || usingSourceControls || !useSourceControls()) return;
+      if (!started) waitForStart();
     }, 0);
   });
 
-  back.onclick = () => location.assign('/exit');
-  retry.onclick = start;
-  startPlay.onclick = useSourceControls;
-  source.onclick = () => {
-    if (!video) return;
-    useSourceControls();
-    if (!started) waitForPlayback();
+  back.onclick = () => requestAction('back');
+  alternate.onclick = () => requestAction('alternate');
+  source.onclick = useSourceControls;
+  play.onclick = () => {
+    if (connected) send(playing ? 'pause' : 'play');
+    else pressSourcePlay();
   };
-  play.onclick = () => send(playing ? 'pause' : 'play');
   get('rewind').onclick = () => seekTo(position - 10);
   get('forward').onclick = () => seekTo(position + 10);
   seek.onpointerdown = () => { scrubbing = true; wakeControls(); };
@@ -178,7 +229,9 @@
     if (key === 'Menu' || key === 'ContextMenu') { showControls(); return true; }
     if (key === 'Enter' && repeat) return true;
     const navigation = key.startsWith('Arrow') || key === 'Enter';
-    if (navigation && (usingSourceControls || started && stage.classList.contains('controls-hidden'))) {
+    const scroll = key === 'PageUp' || key === 'PageDown';
+    if (key === 'Captions') return !repeat && useSourceControls() ? 'source-settings' : true;
+    if ((navigation || scroll) && (usingSourceControls || (started && stage.classList.contains('controls-hidden')))) {
       useSourceControls();
       return 'source-pointer';
     }
@@ -187,17 +240,12 @@
     const direction = key === 'ArrowRight' ? 1 : key === 'ArrowLeft' ? -1 : 0;
     if (navigation) {
       if (hidden) return true;
-      const row = Array.from(stage.querySelectorAll('.player-tools button:not([hidden])'));
-      let middle = startPlay.hidden ? null : startPlay;
-      if (!middle && !get('timeline').hidden) middle = seek;
+      const row = Array.from(stage.querySelectorAll('.player-tools button:not([hidden]):not(:disabled)'));
+      const middle = get('timeline').hidden ? null : seek;
       if (key === 'Enter') {
-        if (active === startPlay) return pressSourcePlay();
-        if (active === source) {
-          source.click();
-          return 'show-source-pointer';
-        }
+        if (active === source) return useSourceControls() ? 'source-settings' : true;
         if (active === seek) play.click();
-        else if (active.tagName === 'BUTTON') active.click();
+        else if (active && active.tagName === 'BUTTON') active.click();
       } else if (key === 'ArrowUp') {
         (row.includes(active) && middle || back).focus();
       } else if (key === 'ArrowDown') {
@@ -207,33 +255,52 @@
         else if (row.includes(active)) (row[row.indexOf(active) + direction] || active).focus();
       }
     } else if (key === 'MediaPlayPause') {
-      if (repeat) return true;
-      if (!connected) return pressSourcePlay();
-      play.click();
+      if (!repeat) play.click();
     } else if (key === 'MediaPlay') {
-      if (!connected) return repeat ? true : pressSourcePlay();
-      send('play');
+      if (connected) send('play');
+      else if (!repeat) pressSourcePlay();
     } else if (key === 'MediaPause') send('pause');
     else if (key === 'MediaFastForward') seekTo(position + 10);
     else if (key === 'MediaRewind') seekTo(position - 10);
-    else if (key === 'Captions' && video && !repeat) {
-      source.click();
-      return 'show-source-pointer';
-    } else return false;
+    else return false;
     return true;
   }
 
-  window.ZukiBoxRemote = {key, pause: () => send('pause')};
+  window.ZukiBoxRemote = {
+    key,
+    back: backFromSource,
+    pause() {
+      suspended = true;
+      clearTimeout(playbackTimer);
+      send('pause');
+    },
+    resume() {
+      if (!suspended) return;
+      suspended = false;
+      if (playing) watchPlayback(30000);
+      else if (!started && playRequested) watchPlayback(16000);
+    },
+    embedFailed(url, transient) {
+      if (frame.src !== url || leaving) return;
+      if (transient) retryLoad();
+      else requestAction('alternate');
+    },
+    takeAction() {
+      const action = pendingAction;
+      pendingAction = null;
+      return action;
+    }
+  };
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' || event.key === 'BrowserBack') {
       event.preventDefault();
-      back.click();
+      if (!backFromSource()) back.click();
     } else if (key(event.key, event.repeat)) event.preventDefault();
   });
   if (video) start();
   else {
-    source.hidden = true;
-    get('status').textContent = 'This stream could not be opened.';
+    source.hidden = alternate.hidden = true;
+    notice.textContent = 'This stream could not be opened.';
     back.focus();
   }
 })();

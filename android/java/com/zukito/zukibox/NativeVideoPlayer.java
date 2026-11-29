@@ -31,16 +31,18 @@ import java.util.Set;
 final class NativeVideoPlayer extends FrameLayout {
     interface Listener {
         void prepared(int duration, int attempt, int sourceIndex);
-        void closed(int position, int duration, boolean fallback);
+        void closed(int position, int duration, boolean fallback, int qualityHeight);
     }
 
     private static final class Source {
         final Uri uri;
         final String label;
+        final int height;
 
-        Source(Uri uri, String label) {
+        Source(Uri uri, String label, int height) {
             this.uri = uri;
             this.label = label;
+            this.height = height;
         }
     }
 
@@ -66,11 +68,13 @@ final class NativeVideoPlayer extends FrameLayout {
     private final Listener listener;
     private final List<Source> sources = new ArrayList<>();
     private final Set<Integer> failed = new HashSet<>();
+    private final Set<Integer> retried = new HashSet<>();
     private MediaPlayer media;
     private int index = -1;
     private int attempt;
     private int resume;
     private int duration;
+    private int qualityHeight;
     private boolean englishCaptions;
     private int subtitleDelay;
     private int subtitleRate;
@@ -91,6 +95,7 @@ final class NativeVideoPlayer extends FrameLayout {
         super(context);
         this.listener = listener;
         resume = Math.max(0, request.optInt("start"));
+        qualityHeight = Math.max(0, request.optInt("qualityHeight"));
         englishCaptions = request.optBoolean("englishCaptions", true);
         subtitleDelay = Math.max(-60000, Math.min(60000, request.optInt("subtitleDelay")));
         subtitleRate = Math.max(900, Math.min(1100, request.optInt("subtitleRate", 1000)));
@@ -101,7 +106,10 @@ final class NativeVideoPlayer extends FrameLayout {
                 JSONObject entry = options.optJSONObject(i);
                 if (entry == null) continue;
                 Uri uri = Uri.parse(entry.optString("url"));
-                if (allowedFile(uri)) sources.add(new Source(uri, entry.optString("label", "Source " + (i + 1))));
+                if (allowedFile(uri)) {
+                    sources.add(new Source(uri, entry.optString("label", "Source " + (i + 1)),
+                            Math.max(0, entry.optInt("height"))));
+                }
             }
         }
 
@@ -140,6 +148,8 @@ final class NativeVideoPlayer extends FrameLayout {
                 if (what == MediaPlayer.MEDIA_INFO_METADATA_UPDATE) applyCaptions();
                 if (loaded && (what == MediaPlayer.MEDIA_INFO_BUFFERING_START || what == MediaPlayer.MEDIA_INFO_BUFFERING_END)) {
                     buffering = what == MediaPlayer.MEDIA_INFO_BUFFERING_START;
+                    removeCallbacks(bufferTimeout);
+                    if (buffering && playing) postDelayed(bufferTimeout, 18000);
                     if (buffering) status.setText("Buffering…");
                     status.setVisibility(buffering ? VISIBLE : GONE);
                     showControls(true);
@@ -381,16 +391,20 @@ final class NativeVideoPlayer extends FrameLayout {
     private void showQuality() {
         if (openMenu != null) return;
         PopupMenu menu = new PopupMenu(getContext(), quality);
-        for (int i = 0; i < sources.size(); i++) menu.getMenu().add(0, i, i, sources.get(i).label);
+        int auto = sources.size();
+        menu.getMenu().add(0, auto, 0, "Auto");
+        for (int i = 0; i < sources.size(); i++) menu.getMenu().add(0, i, i + 1, sources.get(i).label);
         menu.getMenu().setGroupCheckable(0, true, true);
-        if (index >= 0) menu.getMenu().getItem(index).setChecked(true);
+        menu.getMenu().findItem(qualityHeight == 0 ? auto : index).setChecked(true);
         menu.setOnMenuItemClickListener(new PopupMenu.OnMenuItemClickListener() {
             @Override
             public boolean onMenuItemClick(android.view.MenuItem option) {
-                if (index != option.getItemId()) {
-                    failed.clear();
-                    load(option.getItemId());
-                }
+                int selected = option.getItemId() == auto ? 0 : option.getItemId();
+                qualityHeight = option.getItemId() == auto ? 0 : sources.get(selected).height;
+                failed.clear();
+                retried.clear();
+                if (selected != index || !loaded) load(selected);
+                else updateQualityLabel();
                 return true;
             }
         });
@@ -554,10 +568,22 @@ final class NativeVideoPlayer extends FrameLayout {
             if (!loaded) recover();
         }
     };
+    private final Runnable bufferTimeout = new Runnable() {
+        @Override
+        public void run() {
+            if (buffering && loaded) recover();
+        }
+    };
+
+    private void updateQualityLabel() {
+        quality.setText(qualityHeight == 0 ? "Quality · Auto" : "Quality · " + qualityHeight + "p");
+        quality.setContentDescription("Quality, " + sources.get(index).label);
+    }
 
     private void load(int selected) {
         if (disposed) return;
         if (loaded) resume = video.getCurrentPosition();
+        removeCallbacks(bufferTimeout);
         loaded = false;
         completed = false;
         scrubbing = buffering = false;
@@ -568,7 +594,7 @@ final class NativeVideoPlayer extends FrameLayout {
         introStart = outroStart = -1;
         attempt++;
         index = selected;
-        quality.setContentDescription("Quality, " + sources.get(index).label);
+        updateQualityLabel();
         captions.setEnabled(false);
         status.setText("Loading " + sources.get(index).label + "…");
         status.setVisibility(VISIBLE);
@@ -581,10 +607,14 @@ final class NativeVideoPlayer extends FrameLayout {
     }
 
     private void recover() {
-        if (disposed) return;
+        if (disposed || index < 0) return;
+        if (retried.add(index)) {
+            load(index);
+            return;
+        }
         failed.add(index);
         for (int i = 0; i < sources.size(); i++) {
-            if (!failed.contains(i)) {
+            if (!failed.contains(i) && (qualityHeight == 0 || sources.get(i).height == qualityHeight)) {
                 load(i);
                 return;
             }
@@ -648,6 +678,7 @@ final class NativeVideoPlayer extends FrameLayout {
 
     void pauseVideo() {
         if (!loaded) return;
+        removeCallbacks(bufferTimeout);
         video.pause();
         updateTransport();
         showControls(true);
@@ -712,7 +743,7 @@ final class NativeVideoPlayer extends FrameLayout {
     void finish(boolean fallback) {
         if (disposed) return;
         int position = loaded ? video.getCurrentPosition() : resume;
-        listener.closed(position, duration, fallback);
+        listener.closed(position, duration, fallback, qualityHeight);
     }
 
     void release() {
@@ -721,6 +752,7 @@ final class NativeVideoPlayer extends FrameLayout {
         removeCallbacks(subtitleUpdate);
         removeCallbacks(update);
         removeCallbacks(loadTimeout);
+        removeCallbacks(bufferTimeout);
         removeCallbacks(hideControls);
         media = null;
         video.stopPlayback();

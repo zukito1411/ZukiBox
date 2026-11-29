@@ -1053,7 +1053,7 @@
     const frame = document.getElementById('player-frame');
     const player = {
       item, frame, control: null, timer: null, waiting: null, triedYoutube: false, video: null, sourceIndex: 0,
-      streams: comparableStreams(item), failedStreams: new Set(), markers: [], qualityKey: 'auto',
+      streams: comparableStreams(item), failedStreams: new Set(), retriedStreams: new Set(), markers: [], qualityHeight: 0,
       captionUrl: '', subtitleDelay: 0, subtitleRate: 1000, seek: document.getElementById('player-seek'), scrubbing: false,
       controller: typeof AbortController === 'function' ? new AbortController() : null
     };
@@ -1113,8 +1113,11 @@
       addon: {key, type: picked ? 'series' : 'movie'},
       episodeInfo: picked && {...picked, id: key + ':' + picked.season + ':' + picked.number}
     };
-    playerMessage('VidSrc refused the embed. Checking for another stream…');
-    builtInAddons.then(() => {
+    const play = overlay.querySelector('[data-action="toggle-play"]');
+    play.disabled = true;
+    if (document.activeElement === play) focus(overlay.querySelector('[data-action="close"]'), false);
+    playerMessage('Checking other sources for this title…');
+    builtInAddons.catch(() => []).then(() => {
       if (state.player !== player) return [];
       return Promise.all(enabledAddons().map(addon => addons.refreshStreams(addon, lookup)
         .then(streams => ({streams, provider: addon.name, imdbId: key, episodeInfo: picked}))
@@ -1122,12 +1125,11 @@
     }).then(sources => {
       if (state.player !== player) return;
       player.streams = comparableStreams({...item, alternates: sources.filter(Boolean)});
-      if (player.streams.length) openStream(player, 0);
-      else {
-        playerMessage('VidSrc refused the embed. No other stream is available for this title.');
-        if (document.activeElement === overlay.querySelector('[data-action="toggle-play"]')) {
-          focus(overlay.querySelector('[data-action="close"]'), false);
-        }
+      if (player.streams.length) {
+        play.disabled = false;
+        openStream(player, 0);
+      } else {
+        playerMessage('No other playable source is available for this title.');
       }
     });
   }
@@ -1182,11 +1184,12 @@
     nativeRequest = {
       title: player.item.title,
       start: Math.round(start * 1000),
+      qualityHeight: player.qualityHeight,
       englishCaptions: data.englishCaptions,
       subtitleDelay: player.subtitleDelay,
       subtitleRate: player.subtitleRate,
       sources: options.map(source => ({
-        url: source.url, label: [playback.height(source) && playback.height(source) + 'p', nativeCodec(source)]
+        url: source.url, height: playback.height(source), label: [playback.height(source) && playback.height(source) + 'p', nativeCodec(source)]
           .filter(Boolean).join(' · ') || 'Video'
       }))
     };
@@ -1211,7 +1214,7 @@
     addons.limited(nextSignal => playback.caption(player.item, stream, subtitleAddons(player.item), nextSignal), 10000)
       .then(subtitles.parse).then(cues => { if (cues.length) publish({cues}); }).catch(() => {});
   }
-  function nativeClosed(position, duration, fallback) {
+  function nativeClosed(position, duration, fallback, qualityHeight) {
     const player = state.player;
     if (!player || !player.nativeSources) return;
     const nativeSources = player.nativeSources;
@@ -1220,15 +1223,35 @@
     nativeMetadata = nativeRequest = null;
     saveProgress(player.item, position / 1000, duration / 1000);
     if (!fallback) { closeModal(false); return; }
-    nativeSources.forEach(source => player.failedStreams.add(source.url));
-    const next = player.streams.findIndex(source => !player.failedStreams.has(source.url));
+    if (Number.isInteger(qualityHeight)) player.qualityHeight = qualityHeight;
+    nativeSources.forEach(source => {
+      if (!player.qualityHeight || playback.height(source) === player.qualityHeight) player.failedStreams.add(source.url);
+    });
+    player.resumeAt = position / 1000;
+    recoverStream(player);
+  }
+
+  function isHlsStream(url, stream) {
+    return Boolean(stream && stream.hls) || /\.m3u8(?:[?#]|$)/i.test(url);
+  }
+
+  function availableStream(player) {
+    return player.streams.findIndex(stream => !player.failedStreams.has(stream.url) &&
+      (!player.qualityHeight || playback.height(stream) === player.qualityHeight || isHlsStream(stream.url, stream)));
+  }
+
+  function recoverStream(player) {
+    const next = availableStream(player);
     if (next >= 0) {
-      player.resumeAt = position / 1000;
-      player.qualityKey = 'auto';
       playerMessage('Trying the next stream…');
       openStream(player, next);
-    } else if (player.item.videoId && !player.triedYoutube) openYoutube(player);
-    else playerMessage('These files could not play on this device. Check the other sources for this title.');
+    } else if (!player.qualityHeight && player.item.videoId && !player.triedYoutube) openYoutube(player);
+    else {
+      updatePlayButton(false);
+      renderQuality(player);
+      playerMessage(player.qualityHeight ? player.qualityHeight + 'p is unavailable. Choose another quality or Auto.' :
+        'This stream could not play on this device.');
+    }
   }
   function playerMessage(message) {
     const field = document.getElementById('player-message');
@@ -1341,6 +1364,7 @@
       player.hls.levels.forEach((level, index) => add(level.height, 'level-' + index));
     }
     player.streams.forEach((stream, index) => add(playback.height(stream), 'stream-' + index));
+    add(player.qualityHeight, 'locked');
     return choices.sort((a, b) => (b.height || Infinity) - (a.height || Infinity));
   }
 
@@ -1351,7 +1375,7 @@
     const panel = document.getElementById('quality-choices');
     button.hidden = choices.length < 2;
     if (button.hidden) panel.hidden = true;
-    const selected = choices.find(choice => choice.key === player.qualityKey) || choices[0];
+    const selected = choices.find(choice => choice.height === player.qualityHeight) || choices[0];
     button.textContent = 'Quality · ' + selected.label;
     button.setAttribute('aria-expanded', String(!panel.hidden));
     panel.innerHTML = choices.map(choice => '<button class="action" data-action="set-quality" data-quality="' + choice.key +
@@ -1359,18 +1383,25 @@
   }
 
   function chooseQuality(player, key) {
-    if (!player || !qualityChoices(player).some(choice => choice.key === key)) return;
+    const choice = player && qualityChoices(player).find(option => option.key === key);
+    if (!choice) return;
     const panel = document.getElementById('quality-choices');
     panel.hidden = true;
-    player.qualityKey = key;
+    const height = choice.height || 0;
+    if (height !== player.qualityHeight) {
+      player.qualityHeight = height;
+      player.failedStreams.clear();
+      player.retriedStreams.clear();
+    }
     if (player.hls && (key === 'auto' || key.startsWith('level-'))) {
       player.hls.currentLevel = key === 'auto' ? -1 : Number(key.slice(6));
-    } else {
-      const index = key === 'auto' ? player.streams.findIndex(stream => !player.failedStreams.has(stream.url)) : Number(key.slice(7));
-      if (index >= 0 && index !== player.sourceIndex) {
-        player.resumeAt = player.control ? player.control.time() : resumePoint(player.item);
+    } else if (key !== 'locked') {
+      const index = key === 'auto' ? availableStream(player) : Number(key.slice(7));
+      const stream = player.streams[index];
+      if (stream && (index !== player.sourceIndex || !player.control || (height && isHlsStream(stream.url, stream)))) {
+        player.resumeAt = player.control ? player.control.time() : player.resumeAt ?? resumePoint(player.item);
         openStream(player, index);
-      }
+      } else if (key === 'auto' && !player.control && player.lastUrl) openVideo(player, player.lastUrl);
     }
     renderQuality(player);
     focus(overlay.querySelector('[data-action="quality"]'), false);
@@ -1587,15 +1618,18 @@
     const src = https(url);
     if (!src) { playerMessage('This source has no playable video.'); return; }
     releaseVideo(player);
+    player.lastUrl = src;
     player.markers = [];
     player.captionChecked = false;
-    const activeStream = player.streams[player.sourceIndex];
+    const selectedStream = player.streams[player.sourceIndex];
+    const activeStream = selectedStream && https(selectedStream.url) === src ? selectedStream : null;
+    const sourceKey = activeStream ? activeStream.url : src;
     document.getElementById('playing-source').textContent = activeStream && activeStream.provider || player.item.provider;
     const video = document.createElement('video');
     video.setAttribute('playsinline', '');
     video.setAttribute('tabindex', '-1');
     video.preload = 'metadata';
-    const hlsStream = activeStream && activeStream.hls || /\.m3u8(?:[?#]|$)/i.test(src);
+    const hlsStream = isHlsStream(src, activeStream);
     player.video = video;
     const layer = document.createElement('span');
     layer.className = 'player-subtitles';
@@ -1679,22 +1713,19 @@
     };
     video.addEventListener('pause', stopped);
     video.addEventListener('ended', stopped);
-    const failed = () => {
+    const failed = (retry = true) => {
       if (state.player !== player || player.video !== video) return;
       if (video.currentTime > 0) player.resumeAt = video.currentTime;
       remember(player);
       releaseVideo(player);
-      player.failedStreams.add(src);
-      const next = player.streams.findIndex(stream => !player.failedStreams.has(stream.url));
-      if (next >= 0) {
-        player.qualityKey = 'auto';
-        playerMessage('Trying the next stream…');
-        openStream(player, next);
-      } else if (player.item.videoId && !player.triedYoutube) openYoutube(player);
-      else {
-        updatePlayButton(false);
-        playerMessage('This stream could not play on this device.');
+      if (retry && !player.retriedStreams.has(sourceKey)) {
+        player.retriedStreams.add(sourceKey);
+        playerMessage('Reconnecting…');
+        player.waiting = setTimeout(() => { if (state.player === player) openVideo(player, src); }, 1000);
+        return;
       }
+      player.failedStreams.add(sourceKey);
+      recoverStream(player);
     };
     video.addEventListener('waiting', () => {
       if (video.paused || player.video !== video || player.stall) return;
@@ -1708,7 +1739,10 @@
       let nativeAttempted = false;
       const tryNative = () => {
         if (state.player !== player || player.video !== video) return;
-        if (nativeAttempted || !video.canPlayType('application/vnd.apple.mpegurl')) { failed(); return; }
+        if (player.qualityHeight || nativeAttempted || !video.canPlayType('application/vnd.apple.mpegurl')) {
+          failed();
+          return;
+        }
         nativeAttempted = true;
         if (player.hls) {
           const current = player.hls;
@@ -1720,10 +1754,30 @@
       loadHls().then(Hls => {
         if (state.player !== player || player.video !== video) return;
         if (!Hls.isSupported()) { tryNative(); return; }
-        const hls = new Hls(player.item.kind === 'live' ? liveTracks.hlsConfig : undefined);
+        const hls = new Hls({
+          ...(player.item.kind === 'live' ? liveTracks.hlsConfig : {}),
+          autoStartLoad: false, preserveManualLevelOnError: true
+        });
         player.hls = hls;
+        const levelHeight = level => level.height || (hls.levels.length === 1 ? playback.height(activeStream) : 0);
         hls.on(Hls.Events.ERROR, (_, event) => { if (event.fatal && player.hls === hls) tryNative(); });
-        hls.on(Hls.Events.MANIFEST_PARSED, () => { renderQuality(player); renderLiveTracks(player); });
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          if (player.hls !== hls) return;
+          if (player.qualityHeight) {
+            const level = hls.levels.findIndex(option => levelHeight(option) === player.qualityHeight);
+            if (level < 0) { failed(false); return; }
+            hls.loadLevel = level;
+          }
+          hls.startLoad();
+          renderQuality(player);
+          renderLiveTracks(player);
+        });
+        hls.on(Hls.Events.LEVEL_SWITCHING, (_, level) => {
+          if (player.hls !== hls || !player.qualityHeight || levelHeight(level) === player.qualityHeight) return;
+          hls.stopLoad();
+          // Let the level switch finish unwinding before disposing its HLS instance.
+          Promise.resolve().then(() => { if (player.hls === hls) failed(); });
+        });
         hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => renderLiveTracks(player));
         hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, () => renderLiveTracks(player));
         hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, () => renderCaptions(player));
@@ -2056,12 +2110,14 @@
     back: goBack,
     wake: revealControls,
     restoreFocus: () => restoreFocus(lastFocus),
-    providerClosed(embedRejected) {
+    providerClosed(useAlternate, position, duration) {
       const selection = providerSelection;
       providerSelection = null;
       restoreFocus(selection && selection.focus || lastFocus);
-      if (embedRejected && selection) openModal('player', selection.item);
-      else if (embedRejected) reportPlaybackView();
+      if (useAlternate && selection) {
+        if (position > 0 && position < duration) saveProgress(selection.item, position, duration);
+        openModal('player', selection.item);
+      } else if (useAlternate) reportPlaybackView();
     },
     takeNativeRequest() {
       const request = nativeRequest;

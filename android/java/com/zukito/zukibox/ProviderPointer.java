@@ -15,7 +15,7 @@ final class ProviderPointer extends View {
     private final Runnable idle = new Runnable() {
         @Override
         public void run() {
-            hide();
+            setVisibility(INVISIBLE);
         }
     };
     private float x = .5f;
@@ -33,12 +33,18 @@ final class ProviderPointer extends View {
 
     void handleKey(View target, String key, boolean repeat) {
         if (!available(target)) return;
-        float step = (repeat ? 30 : 16) * density;
+        float step = (repeat ? 28 : 8) * density;
         switch (key) {
             case "ArrowLeft": x = bounded(x - step / target.getWidth()); break;
             case "ArrowRight": x = bounded(x + step / target.getWidth()); break;
             case "ArrowUp": y = bounded(y - step / target.getHeight()); break;
             case "ArrowDown": y = bounded(y + step / target.getHeight()); break;
+            case "PageUp":
+            case "PageDown":
+                reveal(target);
+                dispatchPointerEvent(target, MotionEvent.ACTION_SCROLL, true, SystemClock.uptimeMillis(),
+                        "PageUp".equals(key) ? 2 : -2);
+                return;
             case "Enter":
                 if (repeat) return;
                 boolean select = getVisibility() == VISIBLE;
@@ -46,6 +52,12 @@ final class ProviderPointer extends View {
                 if (select) tap(target);
                 return;
         }
+        reveal(target);
+    }
+
+    void showSettings(View target) {
+        x = .85f;
+        y = .92f;
         reveal(target);
     }
 
@@ -92,16 +104,16 @@ final class ProviderPointer extends View {
     }
 
     private void hover(View target, int action) {
-        dispatchPointerEvent(target, action, true, SystemClock.uptimeMillis());
+        dispatchPointerEvent(target, action, true, SystemClock.uptimeMillis(), 0);
     }
 
     private void tap(View target) {
         long time = SystemClock.uptimeMillis();
-        dispatchPointerEvent(target, MotionEvent.ACTION_DOWN, false, time);
-        dispatchPointerEvent(target, MotionEvent.ACTION_UP, false, time);
+        dispatchPointerEvent(target, MotionEvent.ACTION_DOWN, false, time, 0);
+        dispatchPointerEvent(target, MotionEvent.ACTION_UP, false, time, 0);
     }
 
-    private void dispatchPointerEvent(View target, int action, boolean mouse, long downTime) {
+    private void dispatchPointerEvent(View target, int action, boolean mouse, long downTime, float scroll) {
         MotionEvent.PointerProperties pointer = new MotionEvent.PointerProperties();
         pointer.id = 0;
         pointer.toolType = mouse ? MotionEvent.TOOL_TYPE_MOUSE : MotionEvent.TOOL_TYPE_FINGER;
@@ -109,6 +121,7 @@ final class ProviderPointer extends View {
         coordinates.x = x * target.getWidth();
         coordinates.y = y * target.getHeight();
         coordinates.pressure = action == MotionEvent.ACTION_DOWN ? 1 : 0;
+        if (scroll != 0) coordinates.setAxisValue(MotionEvent.AXIS_VSCROLL, scroll);
         MotionEvent event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, 1,
                 new MotionEvent.PointerProperties[]{pointer}, new MotionEvent.PointerCoords[]{coordinates},
                 0, 0, 1, 1, 0, 0, mouse ? InputDevice.SOURCE_MOUSE : InputDevice.SOURCE_TOUCHSCREEN, 0);
