@@ -3,9 +3,9 @@ package com.zukito.zukibox;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
-import android.media.MediaFormat;
 import android.media.MediaPlayer;
 import android.net.Uri;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -22,8 +22,6 @@ import android.widget.VideoView;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.ByteArrayInputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -32,7 +30,7 @@ import java.util.Set;
 
 final class NativeVideoPlayer extends FrameLayout {
     interface Listener {
-        void prepared(int duration, int attempt);
+        void prepared(int duration, int attempt, int sourceIndex);
         void closed(int position, int duration, boolean fallback);
     }
 
@@ -50,7 +48,9 @@ final class NativeVideoPlayer extends FrameLayout {
     private static final int SEEK_STEP = 10000;
 
     private final VideoView video;
+    private final SubtitleOverlay subtitles;
     private final FrameLayout chrome;
+    private final LinearLayout bottomControls;
     private final TextView status;
     private final TextView elapsed;
     private final SeekBar seek;
@@ -60,6 +60,7 @@ final class NativeVideoPlayer extends FrameLayout {
     private final Button quality;
     private final Button back;
     private final Button captions;
+    private final Button timing;
     private final Button intro;
     private final Button outro;
     private final Listener listener;
@@ -71,23 +72,28 @@ final class NativeVideoPlayer extends FrameLayout {
     private int resume;
     private int duration;
     private boolean englishCaptions;
+    private int subtitleDelay;
+    private int subtitleRate;
     private int introStart = -1;
     private int introEnd = -1;
     private int outroStart = -1;
     private int outroEnd = -1;
     private boolean loaded;
+    private boolean completed;
     private boolean disposed;
     private boolean scrubbing;
     private boolean playing;
     private boolean buffering;
     private View lastFocus;
-    private PopupMenu qualityMenu;
+    private PopupMenu openMenu;
 
     NativeVideoPlayer(Context context, JSONObject request, Listener listener) {
         super(context);
         this.listener = listener;
         resume = Math.max(0, request.optInt("start"));
         englishCaptions = request.optBoolean("englishCaptions", true);
+        subtitleDelay = Math.max(-60000, Math.min(60000, request.optInt("subtitleDelay")));
+        subtitleRate = Math.max(900, Math.min(1100, request.optInt("subtitleRate", 1000)));
         setBackgroundColor(Color.BLACK);
         JSONArray options = request.optJSONArray("sources");
         if (options != null) {
@@ -116,12 +122,14 @@ final class NativeVideoPlayer extends FrameLayout {
                 video.start();
                 updateTransport();
                 showControls(false);
-                listener.prepared(duration, attempt);
+                listener.prepared(duration, attempt, index);
             }
         });
         video.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
             @Override
             public void onCompletion(MediaPlayer player) {
+                completed = true;
+                subtitles.showAt(-1);
                 updateTransport();
                 showControls(true);
             }
@@ -147,6 +155,10 @@ final class NativeVideoPlayer extends FrameLayout {
             }
         });
 
+        subtitles = new SubtitleOverlay(context);
+        LayoutParams captionLayout = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+        captionLayout.setMargins(dp(30), 0, dp(30), dp(20));
+        addView(subtitles, captionLayout);
         chrome = new FrameLayout(context);
         addView(chrome, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
         int inset = dp(16);
@@ -171,6 +183,7 @@ final class NativeVideoPlayer extends FrameLayout {
         header.addView(title, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
 
         LinearLayout bottom = new LinearLayout(context);
+        bottomControls = bottom;
         bottom.setOrientation(LinearLayout.VERTICAL);
         bottom.setPadding(inset, dp(12), inset, dp(8));
         bottom.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
@@ -248,6 +261,15 @@ final class NativeVideoPlayer extends FrameLayout {
             }
         });
         tools.addView(captions);
+        timing = button("Subtitle timing");
+        timing.setVisibility(GONE);
+        timing.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                showSubtitleTiming();
+            }
+        });
+        tools.addView(timing);
         intro = skipButton("Skip intro", true);
         outro = skipButton("Skip outro", false);
         tools.addView(intro);
@@ -256,6 +278,14 @@ final class NativeVideoPlayer extends FrameLayout {
         status.setTextSize(18);
         status.setGravity(Gravity.CENTER);
         addView(status, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        View.OnLayoutChangeListener alignCaptions = new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View view, int left, int top, int right, int bottom, int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                placeSubtitles();
+            }
+        };
+        video.addOnLayoutChangeListener(alignCaptions);
+        bottomControls.addOnLayoutChangeListener(alignCaptions);
     }
 
     private static boolean allowedFile(Uri uri) {
@@ -328,16 +358,18 @@ final class NativeVideoPlayer extends FrameLayout {
             lastFocus = chrome.findFocus();
             video.requestFocus();
             chrome.setVisibility(INVISIBLE);
+            placeSubtitles();
         }
     };
 
     private boolean canHideControls() {
-        return !disposed && loaded && video.isPlaying() && !buffering && !scrubbing && qualityMenu == null;
+        return !disposed && loaded && video.isPlaying() && !buffering && !scrubbing && openMenu == null;
     }
 
     private void showControls(boolean restoreFocus) {
         boolean wasHidden = chrome.getVisibility() != VISIBLE;
         chrome.setVisibility(VISIBLE);
+        if (wasHidden) placeSubtitles();
         if (wasHidden && restoreFocus) {
             View target = lastFocus != null && lastFocus.isShown() && lastFocus.isEnabled() ? lastFocus : loaded ? play : back;
             target.requestFocus();
@@ -347,7 +379,7 @@ final class NativeVideoPlayer extends FrameLayout {
     }
 
     private void showQuality() {
-        if (qualityMenu != null) return;
+        if (openMenu != null) return;
         PopupMenu menu = new PopupMenu(getContext(), quality);
         for (int i = 0; i < sources.size(); i++) menu.getMenu().add(0, i, i, sources.get(i).label);
         menu.getMenu().setGroupCheckable(0, true, true);
@@ -362,20 +394,81 @@ final class NativeVideoPlayer extends FrameLayout {
                 return true;
             }
         });
+        showMenu(menu, quality);
+    }
+
+    private void showMenu(PopupMenu menu, final View anchor) {
         menu.setOnDismissListener(new PopupMenu.OnDismissListener() {
             @Override
             public void onDismiss(PopupMenu popup) {
-                qualityMenu = null;
+                openMenu = null;
                 if (!disposed) {
-                    quality.requestFocus();
+                    anchor.requestFocus();
                     showControls(false);
                 }
             }
         });
-        qualityMenu = menu;
+        openMenu = menu;
         showControls(false);
         menu.show();
     }
+
+    private void showSubtitleTiming() {
+        if (!subtitles.hasCues() || openMenu != null) return;
+        PopupMenu menu = new PopupMenu(getContext(), timing);
+        String value = String.format(Locale.ROOT, "%+.1f s  ·  %.1f%%", subtitleDelay / 1000.0, subtitleRate / 10.0);
+        menu.getMenu().add(value).setEnabled(false);
+        menu.getMenu().add(0, 1, 1, "Earlier 0.5s");
+        menu.getMenu().add(0, 2, 2, "Later 0.5s");
+        menu.getMenu().add(0, 3, 3, "Slower 0.5%");
+        menu.getMenu().add(0, 4, 4, "Faster 0.5%");
+        menu.getMenu().add(0, 5, 5, "Reset");
+        menu.setOnMenuItemClickListener(new PopupMenu.OnMenuItemClickListener() {
+            @Override
+            public boolean onMenuItemClick(android.view.MenuItem option) {
+                switch (option.getItemId()) {
+                    case 1: subtitleDelay = Math.max(-60000, subtitleDelay - 500); break;
+                    case 2: subtitleDelay = Math.min(60000, subtitleDelay + 500); break;
+                    case 3: subtitleRate = Math.max(900, subtitleRate - 5); break;
+                    case 4: subtitleRate = Math.min(1100, subtitleRate + 5); break;
+                    case 5: subtitleDelay = 0; subtitleRate = 1000; break;
+                }
+                subtitleUpdate.run();
+                return true;
+            }
+        });
+        showMenu(menu, timing);
+    }
+
+    private void placeSubtitles() {
+        int height = video.getHeight();
+        if (height <= 0) return;
+        LayoutParams layout = (LayoutParams) subtitles.getLayoutParams();
+        int below = Math.max(0, getHeight() - video.getBottom()) + Math.round(height * .055f);
+        if (chrome.getVisibility() == VISIBLE && bottomControls.getHeight() > 0) {
+            below = Math.max(below, Math.min(bottomControls.getHeight() + dp(6), getHeight() * 42 / 100));
+        }
+        if (layout.bottomMargin != below) {
+            layout.bottomMargin = below;
+            subtitles.setLayoutParams(layout);
+        }
+        float size = Math.max(dp(14), Math.min(dp(44), height * .043f));
+        if (Math.abs(subtitles.getTextSize() - size) > 1) subtitles.setTextSize(TypedValue.COMPLEX_UNIT_PX, size);
+    }
+
+    private final Runnable subtitleUpdate = new Runnable() {
+        @Override
+        public void run() {
+            removeCallbacks(this);
+            if (!loaded || completed || disposed || !englishCaptions || !subtitles.hasCues()) {
+                subtitles.showAt(-1);
+                return;
+            }
+            long position = video.getCurrentPosition();
+            subtitles.showAt(position >= duration ? -1 : (position - subtitleDelay) * subtitleRate / 1000);
+            postDelayed(this, 70);
+        }
+    };
 
     private static String time(int milliseconds) {
         int seconds = Math.max(0, milliseconds / 1000);
@@ -414,7 +507,11 @@ final class NativeVideoPlayer extends FrameLayout {
     }
 
     private void seekTo(int position) {
-        if (loaded && duration > 0) video.seekTo(Math.max(0, Math.min(duration, position)));
+        if (loaded && duration > 0) {
+            completed = false;
+            video.seekTo(Math.max(0, Math.min(duration, position)));
+            subtitleUpdate.run();
+        }
         showControls(false);
     }
 
@@ -426,8 +523,10 @@ final class NativeVideoPlayer extends FrameLayout {
 
     private void playVideo() {
         if (!loaded) return;
-        if (duration > 0 && video.getCurrentPosition() >= duration) video.seekTo(0);
+        if (completed || duration > 0 && video.getCurrentPosition() >= duration) video.seekTo(0);
+        completed = false;
         video.start();
+        subtitleUpdate.run();
         updateTransport();
         showControls(true);
     }
@@ -460,8 +559,12 @@ final class NativeVideoPlayer extends FrameLayout {
         if (disposed) return;
         if (loaded) resume = video.getCurrentPosition();
         loaded = false;
+        completed = false;
         scrubbing = buffering = false;
         media = null;
+        removeCallbacks(subtitleUpdate);
+        subtitles.setCues(null);
+        timing.setVisibility(GONE);
         introStart = outroStart = -1;
         attempt++;
         index = selected;
@@ -491,12 +594,11 @@ final class NativeVideoPlayer extends FrameLayout {
 
     void metadata(JSONObject data) {
         if (!loaded || data.optInt("attempt") != attempt) return;
-        String vtt = data.optString("caption");
-        if (vtt.startsWith("WEBVTT") && vtt.length() <= 500000) {
-            MediaFormat format = MediaFormat.createSubtitleFormat(MediaFormat.MIMETYPE_TEXT_VTT, "eng");
-            format.setInteger(MediaFormat.KEY_IS_DEFAULT, 1);
-            format.setInteger(MediaFormat.KEY_IS_AUTOSELECT, 1);
-            video.addSubtitleSource(new ByteArrayInputStream(vtt.getBytes(StandardCharsets.UTF_8)), format);
+        JSONArray cues = data.optJSONArray("cues");
+        if (cues != null) {
+            subtitles.setCues(cues);
+            timing.setVisibility(subtitles.hasCues() ? VISIBLE : GONE);
+            applyCaptions();
         }
         JSONArray markers = data.optJSONArray("markers");
         if (markers == null) return;
@@ -519,6 +621,7 @@ final class NativeVideoPlayer extends FrameLayout {
     private void applyCaptions() {
         if (media == null) return;
         int english = -1;
+        boolean ownCaptions = subtitles.hasCues();
         try {
             MediaPlayer.TrackInfo[] tracks = media.getTrackInfo();
             if (tracks != null) {
@@ -528,8 +631,8 @@ final class NativeVideoPlayer extends FrameLayout {
                             && String.valueOf(tracks[i].getLanguage()).matches("(?i)en(g|glish)?([_-].*)?")) {
                         english = i;
                         int selected = media.getSelectedTrack(type);
-                        if (englishCaptions && selected != i) media.selectTrack(i);
-                        if (!englishCaptions && selected == i) media.deselectTrack(i);
+                        if (englishCaptions && !ownCaptions && selected != i) media.selectTrack(i);
+                        if ((!englishCaptions || ownCaptions) && selected == i) media.deselectTrack(i);
                         break;
                     }
                 }
@@ -537,8 +640,10 @@ final class NativeVideoPlayer extends FrameLayout {
         } catch (RuntimeException ignored) {
             english = -1;
         }
-        captions.setEnabled(english >= 0);
-        captions.setText(english >= 0 && englishCaptions ? "English CC on" : "English CC");
+        boolean available = ownCaptions || english >= 0;
+        captions.setEnabled(available);
+        captions.setText(available && englishCaptions ? "English CC on" : "English CC");
+        subtitleUpdate.run();
     }
 
     void pauseVideo() {
@@ -600,7 +705,7 @@ final class NativeVideoPlayer extends FrameLayout {
     }
 
     void back() {
-        if (qualityMenu != null) qualityMenu.dismiss();
+        if (openMenu != null) openMenu.dismiss();
         else finish(false);
     }
 
@@ -612,7 +717,8 @@ final class NativeVideoPlayer extends FrameLayout {
 
     void release() {
         disposed = true;
-        if (qualityMenu != null) qualityMenu.dismiss();
+        if (openMenu != null) openMenu.dismiss();
+        removeCallbacks(subtitleUpdate);
         removeCallbacks(update);
         removeCallbacks(loadTimeout);
         removeCallbacks(hideControls);

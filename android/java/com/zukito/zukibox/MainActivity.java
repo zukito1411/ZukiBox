@@ -289,8 +289,8 @@ public final class MainActivity extends Activity {
                     NativeVideoPlayer player = new NativeVideoPlayer(MainActivity.this, new JSONObject(value),
                             new NativeVideoPlayer.Listener() {
                                 @Override
-                                public void prepared(int duration, int attempt) {
-                                    evaluate("window.ZukiBoxRemote.nativePrepared(" + duration + "," + attempt + ")");
+                                public void prepared(int duration, int attempt, int sourceIndex) {
+                                    evaluate("window.ZukiBoxRemote.nativePrepared(" + duration + "," + attempt + "," + sourceIndex + ")");
                                 }
 
                                 @Override

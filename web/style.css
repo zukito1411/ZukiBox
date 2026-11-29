@@ -143,6 +143,18 @@ footer button { padding: .42rem .57rem; }
 .player-frame { margin-top: .9rem; position: relative; aspect-ratio: 16/9; background: #000; border-radius: 8px; overflow: hidden; }
 .player-frame iframe, .player-frame video, .player-frame > div { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
 .player-frame video { object-fit: contain; }
+.player-subtitles {
+  position: absolute; z-index: 2; inset-inline: 8%;
+  bottom: var(--subtitle-bottom, 6%); pointer-events: none;
+  color: #fff; text-align: center; white-space: pre-line; overflow-wrap: anywhere;
+  font-size: var(--subtitle-size, clamp(16px, 4vh, 44px)); line-height: 1.22; font-weight: 650;
+  -webkit-text-stroke: .13em #000; paint-order: stroke fill;
+  text-shadow: -1px -1px #000, 1px -1px #000, -1px 1px #000, 1px 1px #000;
+}
+.expanded .player-shell:not(.controls-hidden) .player-subtitles {
+  bottom: max(var(--subtitle-bottom, 6%), var(--subtitle-clearance, 0px));
+}
+.subtitle-timing output { font-variant-numeric: tabular-nums; color: var(--ink); }
 .player-shell:focus { outline: none; }
 .overlay.expanded { padding: 0; background: #000; }
 .expanded .player-shell { position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; padding: clamp(.8rem,3vh,2rem) var(--gutter); border: 0; border-radius: 0; background: #000; }

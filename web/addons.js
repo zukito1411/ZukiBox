@@ -193,10 +193,11 @@
           /\b(?:you must sign in|sign in to continue|go premium|upgrade to premium|configure this add-on|no streams found)\b/i.test(text)) return items;
       if (items.some(item => item.url === url.href)) return items;
       items.push({url: url.href, label: describe(stream.title || stream.name || stream.description, 80),
-        native, details: hdhub ? describe(text, 250) : '',
+        native, details: hdhub ? describe(text, 250) : '', filename: describe(filename, 250),
         priority: /\.(?:m3u8|mp4|webm)$/i.test(url.pathname) ? 1 : 0,
         subtitles: values(stream.subtitles).slice(0, 30).filter(item => item && typeof item.url === 'string').map(item =>
-          ({url: item.url, lang: item.lang || item.language, label: item.label}))});
+          ({url: item.url, lang: item.lang || item.language, label: item.label,
+            subtitleFileName: describe(item.subtitleFileName, 250), releaseFormat: describe(item.releaseFormat, 100)}))});
       return items;
     }, []).sort((a, b) => b.priority - a.priority).map(({priority, ...item}) => item);
   }

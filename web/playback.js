@@ -26,16 +26,27 @@
     });
   }
 
-  function subtitleScore(entry) {
-    const name = String(entry.subtitleFileName || entry.releaseFormat || entry.label || '');
-    if (/\b(cam|telesync|telecine|forced)\b/i.test(name)) return -10;
-    return /bluray|blu-ray|web[- .]?(?:dl|rip)|1080p/i.test(name) ? 3 : 0;
+  function releaseName(value) {
+    return String(value || '').replace(/\.(?:mkv|mp4|webm|srt|vtt)$/i, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   }
 
-  function subtitleUrls(entries) {
+  function subtitleScore(entry, source) {
+    const name = releaseName([entry.subtitleFileName || entry.filename, entry.releaseFormat, entry.label].filter(Boolean).join(' '));
+    const release = /\b(?:web ?dl|web ?rip|blu ?ray|brrip|bdrip|hdtv|dvd ?rip)\b/i;
+    const canonical = family => (family || '').replace(/ /g, '');
+    const sourceFamily = canonical(source.match(release)?.[0]);
+    const captionFamily = canonical(name.match(release)?.[0]);
+    const file = releaseName(entry.subtitleFileName || entry.filename);
+    if (/\b(cam|telesync|telecine|forced)\b/.test(name)) return -10;
+    if (file.length >= 15 && source.includes(file)) return 20;
+    if (sourceFamily && captionFamily) return sourceFamily === captionFamily ? 8 : -3;
+    return captionFamily ? 2 : 0;
+  }
+
+  function subtitleUrls(entries, source) {
     const seen = new Set();
     return values(entries).filter(entry => entry && english(entry.lang || entry.language || entry.label))
-      .sort((a, b) => subtitleScore(b) - subtitleScore(a)).flatMap(entry => {
+      .sort((a, b) => subtitleScore(b, source) - subtitleScore(a, source)).flatMap(entry => {
         try {
           const url = new URL(entry.url);
           if (url.protocol !== 'https:' || url.username || url.password || seen.has(url.href)) return [];
@@ -67,7 +78,8 @@
           .then(data => values(data && data.subtitles)).catch(() => []);
       })
     ]);
-    const urls = [...new Set(subtitleUrls(stream && stream.subtitles).concat(...candidates.map(subtitleUrls)))].slice(0, 8);
+    const source = releaseName(stream && [stream.filename, stream.details, stream.label].filter(Boolean).join(' '));
+    const urls = [...new Set(subtitleUrls(stream && stream.subtitles, source).concat(subtitleUrls(candidates.flat(), source)))].slice(0, 8);
     const batches = [];
     for (let index = 0; index < urls.length; index += 3) batches.push(urls.slice(index, index + 3));
     for (const batch of batches) {

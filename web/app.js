@@ -7,6 +7,7 @@
   const vidsrc = window.ZukiBoxVidSrc;
   const tv = window.ZukiBoxTV;
   const liveTracks = window.ZukiBoxLiveTracks;
+  const subtitles = window.ZukiBoxSubtitles;
   const sources = window.ZukiBoxSources;
   const playerControls = window.ZukiBoxPlayerControls;
   const androidClient = location.hostname === 'appassets.androidplatform.net';
@@ -1020,23 +1021,29 @@
         '<button class="action" data-action="audio" aria-expanded="false" aria-controls="live-track-choices" hidden>Audio</button>' +
         '<button class="action" data-action="captions" aria-expanded="false" aria-controls="live-track-choices" hidden>Captions</button>' :
         '<button class="action" data-action="captions" aria-pressed="false" hidden>English CC</button>') +
+      '<button class="action" data-action="subtitle-timing" aria-expanded="false" aria-controls="subtitle-timing" hidden>Subtitle timing</button>' +
       '<button class="action" data-action="quality" aria-expanded="false" aria-controls="quality-choices" hidden>Quality · Auto</button>' +
       '<button class="action" data-action="skip-intro" hidden>Skip intro</button>' +
       '<button class="action" data-action="skip-outro" hidden>Skip outro</button>' +
       '</div><div class="actions quality-choices" id="quality-choices" hidden></div>' +
-      '<div class="actions quality-choices" id="live-track-choices" hidden></div></div></section>';
+      '<div class="actions quality-choices" id="live-track-choices" hidden></div>' +
+      '<div class="actions quality-choices subtitle-timing" id="subtitle-timing" role="group" aria-label="Subtitle timing" hidden>' +
+      '<output aria-live="polite"></output>' + action('Earlier 0.5s', 'subtitle-earlier') + action('Later 0.5s', 'subtitle-later') +
+      (item.kind === 'live' ? '' : action('Slower 0.5%', 'subtitle-slower') + action('Faster 0.5%', 'subtitle-faster')) +
+      action('Reset', 'subtitle-reset') + '</div></div></section>';
     const frame = document.getElementById('player-frame');
     const player = {
       item, frame, control: null, timer: null, waiting: null, triedYoutube: false, video: null, sourceIndex: 0,
       streams: comparableStreams(item), failedStreams: new Set(), markers: [], qualityKey: 'auto',
-      captionUrl: '', seek: document.getElementById('player-seek'), scrubbing: false,
+      captionUrl: '', subtitleDelay: 0, subtitleRate: 1000, seek: document.getElementById('player-seek'), scrubbing: false,
       controller: typeof AbortController === 'function' ? new AbortController() : null
     };
     state.player = player;
     const play = overlay.querySelector('[data-action="toggle-play"]');
     player.chrome = playerControls.mount(overlay.querySelector('.player-shell'), play,
       () => state.player === player && player.playing && !player.scrubbing && document.getElementById('quality-choices').hidden &&
-        document.getElementById('live-track-choices').hidden && !document.getElementById('player-message').textContent);
+        document.getElementById('live-track-choices').hidden && document.getElementById('subtitle-timing').hidden &&
+        !document.getElementById('player-message').textContent);
     if (androidClient) setExpanded(true);
     focus(play, false);
     if (item.kind === 'archive' || item.kind === 'blender') {
@@ -1128,6 +1135,8 @@
       title: player.item.title,
       start: Math.round(start * 1000),
       englishCaptions: data.englishCaptions,
+      subtitleDelay: player.subtitleDelay,
+      subtitleRate: player.subtitleRate,
       sources: options.map(source => ({
         url: source.url, label: [playback.height(source) && playback.height(source) + 'p', nativeCodec(source)]
           .filter(Boolean).join(' · ') || 'Video'
@@ -1136,7 +1145,7 @@
     playerMessage('Opening Android player…');
     location.assign('/player/matroska');
   }
-  function nativePrepared(duration, attempt) {
+  function nativePrepared(duration, attempt, sourceIndex) {
     const player = state.player;
     if (!player || !player.nativeSources || !Number.isFinite(duration) || duration <= 0) return;
     player.nativeAttempt = attempt;
@@ -1150,11 +1159,9 @@
       publish({markers: markers.map(marker => ({kind: marker.kind,
         start: Math.round(marker.start * 1000), end: Math.round(marker.end * 1000)}))});
     }).catch(() => {});
-    if (!player.nativeCaption) {
-      player.nativeCaption = addons.limited(nextSignal =>
-        playback.caption(player.item, player.nativeSources[0], subtitleAddons(player.item), nextSignal), 10000).catch(() => '');
-    }
-    player.nativeCaption.then(caption => { if (caption) publish({caption}); });
+    const stream = player.nativeSources[sourceIndex] || player.nativeSources[0];
+    addons.limited(nextSignal => playback.caption(player.item, stream, subtitleAddons(player.item), nextSignal), 10000)
+      .then(subtitles.parse).then(cues => { if (cues.length) publish({cues}); }).catch(() => {});
   }
   function nativeClosed(position, duration, fallback) {
     const player = state.player;
@@ -1325,25 +1332,54 @@
     const video = player.video;
     if (state.player !== player || !video) return;
     if (player.item.kind === 'live') { renderLiveTracks(player); return; }
-    const captionTracks = Array.from(video.textTracks).filter(track => track.kind === 'subtitles' || track.kind === 'captions');
-    const isEnglish = track => playback.english(track.lang || track.language || track.name || track.label);
-    const track = captionTracks.find(isEnglish);
-    const playlistTrack = player.hls ? player.hls.subtitleTracks.findIndex(isEnglish) : -1;
-    const available = Boolean(track || playlistTrack >= 0);
+    const choices = liveTracks.captions(video, player.hls);
+    const english = choices.filter(option => option.english);
+    const preferred = english.find(option => option.prefix === 'playlist') ||
+      english.find(option => option.track !== player.captionNode?.track) || english[0];
+    const available = Boolean(preferred);
     const enabled = available && data.englishCaptions;
-    if (player.hls) {
-      player.hls.subtitleDisplay = enabled && playlistTrack >= 0;
-      const selection = enabled ? playlistTrack : -1;
-      if (player.hls.subtitleTrack !== selection) player.hls.subtitleTrack = selection;
-    }
-    if (playlistTrack < 0 || !enabled) {
-      captionTracks.forEach(value => { value.mode = enabled && value === track ? 'showing' : 'disabled'; });
-    } else if (player.captionNode) player.captionNode.track.mode = 'disabled';
+    setPlaybackCaption(player, choices, enabled ? preferred : choices[0], available);
     const button = overlay.querySelector('[data-action="captions"]');
     button.hidden = !available && !player.captionChecked;
     button.disabled = !available;
     button.textContent = available ? 'English CC · ' + (enabled ? 'On' : 'Off') : 'English CC unavailable';
     button.setAttribute('aria-pressed', String(enabled));
+  }
+
+  function setPlaybackCaption(player, choices, selected, available) {
+    player.subtitleDisplay.select(liveTracks.selectCaption(choices, selected, player.hls));
+    const button = overlay.querySelector('[data-action="subtitle-timing"]');
+    if (!available && !button.hidden) closeSubtitleTiming(false);
+    button.hidden = !available;
+  }
+
+  function closeSubtitleTiming(restoreFocus) {
+    const panel = document.getElementById('subtitle-timing');
+    if (!panel || panel.hidden) return false;
+    const button = overlay.querySelector('[data-action="subtitle-timing"]');
+    panel.hidden = true;
+    button.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) focus(button, false);
+    return true;
+  }
+
+  function syncSubtitleTiming(player) {
+    const {subtitleDelay: delay, subtitleRate: rate, item} = player;
+    const timing = document.querySelector('#subtitle-timing output');
+    const offset = delay > 0 ? '+' : delay < 0 ? '−' : '';
+    timing.textContent = offset + (Math.abs(delay) / 1000).toFixed(1) + ' s' + (item.kind === 'live' ? '' : ' · ' + rate / 10 + '%');
+    player.subtitleDisplay?.timing(delay / 1000, rate / 1000);
+  }
+
+  function adjustSubtitles(player, choice) {
+    switch (choice) {
+      case 'subtitle-earlier': player.subtitleDelay = Math.max(-60000, player.subtitleDelay - 500); break;
+      case 'subtitle-later': player.subtitleDelay = Math.min(60000, player.subtitleDelay + 500); break;
+      case 'subtitle-slower': player.subtitleRate = Math.max(900, player.subtitleRate - 5); break;
+      case 'subtitle-faster': player.subtitleRate = Math.min(1100, player.subtitleRate + 5); break;
+      case 'subtitle-reset': player.subtitleDelay = 0; player.subtitleRate = 1000; break;
+    }
+    syncSubtitleTiming(player);
   }
 
   function renderLiveMenu(button, choices, selected) {
@@ -1374,7 +1410,7 @@
     const captions = liveTracks.captions(player.video, player.hls);
     const selectedCaption = captions.find(option => option.key === player.liveCaption) ||
       (player.liveCaption === undefined && data.englishCaptions && captions.find(option => option.english)) || captions[0];
-    liveTracks.selectCaption(captions, selectedCaption, player.hls);
+    setPlaybackCaption(player, captions, selectedCaption, captions.length > 1);
     const ccButton = overlay.querySelector('[data-action="captions"]');
     ccButton.hidden = captions.length === 1 && !player.captionChecked;
     ccButton.disabled = captions.length === 1;
@@ -1393,6 +1429,7 @@
   }
 
   function toggleLiveMenu(button) {
+    closeSubtitleTiming(false);
     const panel = document.getElementById('live-track-choices');
     const alreadyOpen = !panel.hidden && panel.dataset.menu === button.dataset.action;
     closeLiveMenu(false);
@@ -1408,6 +1445,9 @@
 
   function loadCaptions(player, video, stream) {
     video.textTracks.addEventListener('addtrack', () => {
+      if (player.video === video) renderCaptions(player);
+    });
+    video.textTracks.addEventListener('removetrack', () => {
       if (player.video === video) renderCaptions(player);
     });
     if (player.item.kind === 'live') {
@@ -1440,6 +1480,14 @@
     const video = player.video;
     player.video = null;
     player.control = null;
+    if (player.subtitleDisplay) {
+      player.subtitleDisplay.release();
+      player.subtitleDisplay = null;
+    }
+    if (player.subtitleLayout) {
+      player.subtitleLayout.disconnect();
+      player.subtitleLayout = null;
+    }
     clearTimeout(player.waiting);
     clearTimeout(player.stall);
     player.stall = null;
@@ -1501,7 +1549,33 @@
     video.preload = 'metadata';
     const hlsStream = activeStream && activeStream.hls || /\.m3u8(?:[?#]|$)/i.test(src);
     player.video = video;
-    player.frame.appendChild(video);
+    const layer = document.createElement('span');
+    layer.className = 'player-subtitles';
+    layer.hidden = true;
+    layer.setAttribute('aria-hidden', 'true');
+    player.frame.replaceChildren(video, layer);
+    player.subtitleDisplay = subtitles.mount(video, layer);
+    syncSubtitleTiming(player);
+    closeSubtitleTiming(false);
+    const timingButton = overlay.querySelector('[data-action="subtitle-timing"]');
+    timingButton.hidden = true;
+    const bottom = overlay.querySelector('.player-bottom');
+    function placeSubtitles() {
+      if (!video.videoWidth || !video.videoHeight) return;
+      const frameHeight = player.frame.clientHeight;
+      const pictureHeight = Math.min(frameHeight, player.frame.clientWidth * video.videoHeight / video.videoWidth);
+      const spaceUnderPicture = (frameHeight - pictureHeight) / 2;
+      layer.style.setProperty('--subtitle-bottom', (spaceUnderPicture + pictureHeight * .055) + 'px');
+      layer.style.setProperty('--subtitle-size', Math.max(14, Math.min(44, pictureHeight * .043)) + 'px');
+      const clearance = player.frame.getBoundingClientRect().bottom - bottom.getBoundingClientRect().top + 6;
+      layer.style.setProperty('--subtitle-clearance', Math.min(clearance, frameHeight * .42) + 'px');
+    }
+    if (typeof ResizeObserver === 'function') {
+      player.subtitleLayout = new ResizeObserver(placeSubtitles);
+      player.subtitleLayout.observe(player.frame);
+      player.subtitleLayout.observe(bottom);
+    }
+    video.addEventListener('resize', placeSubtitles);
     if (player.item.kind === 'live') {
       closeLiveMenu(false);
       renderLiveTracks(player);
@@ -1515,6 +1589,7 @@
     };
     video.addEventListener('loadedmetadata', () => {
       if (state.player !== player || player.video !== video) return;
+      placeSubtitles();
       if (player.item.kind !== 'live') player.control.seek(player.resumeAt ?? resumePoint(player.item));
       else {
         player.captionChecked = true;
@@ -1642,7 +1717,8 @@
   function openYoutube(player) {
     if (!/^[\w-]{11}$/.test(player.item.videoId || '')) { playerMessage('No video was found on this provider.'); return; }
     player.triedYoutube = true;
-    ['[data-action="captions"]', '[data-action="quality"]', '#quality-choices'].forEach(selector => {
+    closeSubtitleTiming(false);
+    ['[data-action="captions"]', '[data-action="subtitle-timing"]', '[data-action="quality"]', '#quality-choices'].forEach(selector => {
       overlay.querySelector(selector).hidden = true;
     });
     playerMessage('Loading YouTube…');
@@ -1860,6 +1936,7 @@
   }
 
   function goBack() {
+    if (state.player && closeSubtitleTiming(true)) { revealControls(); return true; }
     if (state.player && closeLiveMenu(true)) { revealControls(); return true; }
     const quality = state.player && document.getElementById('quality-choices');
     if (quality && !quality.hidden) {
@@ -2069,6 +2146,7 @@
         break;
       }
       case 'quality': {
+        closeSubtitleTiming(false);
         closeLiveMenu(false);
         const panel = document.getElementById('quality-choices');
         panel.hidden = !panel.hidden;
@@ -2076,6 +2154,23 @@
         if (!panel.hidden) focus(panel.querySelector('[aria-pressed="true"]') || panel.querySelector('button'), false);
         break;
       }
+      case 'subtitle-timing': {
+        if (closeSubtitleTiming(false)) break;
+        closeLiveMenu(false);
+        if (!document.getElementById('quality-choices').hidden) overlay.querySelector('[data-action="quality"]').click();
+        const panel = document.getElementById('subtitle-timing');
+        panel.hidden = false;
+        button.setAttribute('aria-expanded', 'true');
+        focus(panel.querySelector('[data-action="subtitle-later"]'), false);
+        break;
+      }
+      case 'subtitle-earlier':
+      case 'subtitle-later':
+      case 'subtitle-slower':
+      case 'subtitle-faster':
+      case 'subtitle-reset':
+        if (state.player) adjustSubtitles(state.player, button.dataset.action);
+        break;
       case 'set-quality': chooseQuality(state.player, button.dataset.quality); break;
       case 'skip-intro':
       case 'skip-outro': {

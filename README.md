@@ -34,6 +34,8 @@ Live and cable channels use the IPTV-org channel, feed, and stream indexes along
 
 For live playback, ZukiBox selects an English audio rendition when the stream offers one. **Audio** switches among available languages. **Captions** uses the broadcaster’s timed subtitle or closed-caption tracks. Caption availability and timing come from the live stream.
 
+ZukiBox draws supported subtitles at the bottom center with outlined white text. **Subtitle timing** moves cues earlier or later in half-second steps. On-demand videos also offer speed steps for subtitles that drift. **Reset** returns to the video clock at 0.0 s and 100%. Embedded provider players control their own subtitle appearance and timing.
+
 ## Browse by genre
 
 Movies, Anime, Cartoons, and Series have genre filters under the search field and page controls above and below the catalog. **Trending** uses Cinemeta’s current Popular ordering when available. **Newest** and **A–Z** reorder the titles loaded so far. When you reach the end of the loaded list, **Next** checks the following catalog pages for compatible streams.

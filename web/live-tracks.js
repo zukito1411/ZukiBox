@@ -36,21 +36,21 @@
     const playlist = options(hls && hls.subtitleTracks, 'playlist');
     const tracks = Array.from(video.textTracks).filter(track => track.kind === 'subtitles' || track.kind === 'captions');
     // The player creates its own HTML text tracks for rendition playlists.
-    const native = options(tracks.filter(track => !playlist.some(option =>
-      option.track.name === track.label && (!option.track.lang || option.track.lang === track.language))), 'native');
+    const native = options(tracks.filter(track => !playlist.some(option => option.track.trackNode?.track === track)), 'native');
     return [{key: 'off', label: 'Off'}, ...playlist, ...native];
   }
 
   function selectCaption(choices, selected, hls) {
     if (hls) {
       const index = selected.prefix === 'playlist' ? selected.index : -1;
-      if (hls.subtitleDisplay !== (index >= 0)) hls.subtitleDisplay = index >= 0;
+      if (hls.subtitleDisplay) hls.subtitleDisplay = false;
       if (hls.subtitleTrack !== index) hls.subtitleTrack = index;
     }
     choices.filter(option => option.prefix === 'native').forEach(option => {
-      const mode = option === selected ? 'showing' : 'disabled';
+      const mode = option === selected ? 'hidden' : 'disabled';
       if (option.track.mode !== mode) option.track.mode = mode;
     });
+    return selected.prefix === 'playlist' ? selected.track.trackNode?.track : selected.track;
   }
 
   const hlsConfig = {
