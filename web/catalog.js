@@ -129,7 +129,7 @@
   const queryTokens = term => norm(term).split(' ').filter(Boolean);
   const titleWords = value => value.split(' ').filter(word => word && !/^(?:a|an|the|of|and)$/.test(word));
   const origins = [
-    {code: 'KR', language: 'Korean', names: ['south korea', 'republic of korea', 'korea', 'south korean', 'korean']},
+    {code: 'KR', language: 'Korean', names: ['south korean', 'south korea', 'republic of korea', 'korea republic of', 'korean', 'korea']},
     {code: 'JP', language: 'Japanese', names: ['japan', 'japanese']},
     {code: 'CN', language: 'Chinese', names: ['china', 'chinese', 'mandarin']},
     {code: 'TH', language: 'Thai', names: ['thailand', 'thai']},
@@ -167,7 +167,7 @@
     !/(?:[|·:–—-]\s*|\b(?:official|full)\s+)(?:trailer|teaser|recap|review|soundtrack|lyrics|excerpt)(?:\b|$)/i.test(value);
 
   function searchTopic(term) {
-    let text = norm(term);
+    let text = norm(term).replace(/\b(?:tv|television) dramas?\b/, 'drama');
     if (!text) return null;
     const serviceName = text.replace(/ (?:tv shows|shows|series|movies|films)$/, '');
     if (Object.prototype.hasOwnProperty.call(services, serviceName)) {
@@ -215,11 +215,15 @@
   }
 
   function matchesTopic(item, topic) {
+    return [item, ...(item.alternates || [])].some(source => matchesTopicSource(source, topic));
+  }
+
+  function matchesTopicSource(item, topic) {
     if (!item.title || !isFeatureTitle(item.title) || item.kind === 'live' || item.kind === 'external') return false;
     if (topic.service && topic.service !== item.service) return false;
     if (topic.category && !topic.service && item.category !== topic.category) return false;
     if (topic.origin) {
-      const countries = String(item.country || '').split(/[,/|·]/).map(norm);
+      const countries = String(item.country || '').replace(/Korea,\s*Republic of/i, 'Republic of Korea').split(/[,/|·]/).map(norm);
       if (!countries.some(country => country === norm(topic.origin.code) || topic.origin.names.includes(country))) return false;
     }
     if (topic.genre === 'Drama' && item.dramaSeries && item.category === 'shows') return true;
@@ -246,12 +250,22 @@
     }
     return 0;
   }
+  function listingInfo(item) {
+    const value = clean(item.title);
+    const suffix = value.match(/\s*\(\s*((?:18|19|20)\d{2})\s*\)\s*$/);
+    const title = norm(suffix ? value.slice(0, suffix.index) : value);
+    return {title, year: String(item.year || suffix && suffix[1] || '')};
+  }
+
   const match = (item, term) => {
+    return Math.max(0, ...[item, ...(item.alternates || [])].map(source => matchTitle(source, term)));
+  };
+
+  function matchTitle(item, term) {
     const query = norm(term);
-    const title = norm(item.title);
+    const {title, year} = listingInfo(item);
     if (!query || !title || !isFeatureTitle(item.title)) return 0;
-    const suffix = String(item.year || '');
-    const byYear = /^\d{4}$/.test(suffix) && query.endsWith(' ' + suffix) ? query.slice(0, -5) : '';
+    const byYear = /^\d{4}$/.test(year) && query.endsWith(' ' + year) ? query.slice(0, -5) : '';
     const score = value => {
       const plain = norm(value);
       const joined = norm(String(value || '').replace(/([\p{L}\p{N}])[-‐‑](?=[\p{L}\p{N}])/gu, '$1'));
@@ -260,10 +274,10 @@
     };
     const names = (Array.isArray(item.searchTitles) ? item.searchTitles : [])
       .concat(Object.prototype.hasOwnProperty.call(alternateNames, title) ? alternateNames[title] : []);
-    let best = score(item.title);
+    let best = Math.max(score(item.title), titleScore(title, byYear || query));
     for (const name of names) best = Math.max(best, score(name) * .95);
     return best;
-  };
+  }
   const safeArchiveId = value => /^[\w.-]{1,120}$/.test(value) && value !== '.' && value !== '..';
   const openLicense = value => {
     const license = clean(value).toLowerCase();
@@ -370,6 +384,6 @@
     return (compatible ? 2 : 0) + (size > 10e6 && size < 850e6 ? 2 : 0) + (file.source === 'derivative' ? 1 : 0);
   }
 
-  window.ZukiBoxCatalog = {titles, providers, sectionNames, norm, match, isFeatureTitle, searchTopic, matchesTopic,
+  window.ZukiBoxCatalog = {titles, providers, sectionNames, norm, match, listingInfo, isFeatureTitle, searchTopic, matchesTopic,
     genreMatches, hasGenre, searchArchive, searchCommons, resolveArchive};
 })();

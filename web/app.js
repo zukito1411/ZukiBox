@@ -26,6 +26,7 @@
   const colors = [['#31646d','#15282d'],['#78594a','#392324'],['#58577c','#20213a'],['#31683c','#182b23']];
   const navQuery = 'button:not(:disabled), a[href], input:not(:disabled), [tabindex="0"]';
   const pageSize = 24;
+  const gogoRetryDelays = [1500, 5000, 12000];
   const genres = ['Action', 'Adventure', 'Animation', 'Comedy', 'Crime', 'Documentary', 'Drama', 'Family', 'Fantasy',
     'History', 'Horror', 'Mystery', 'Romance', 'Science Fiction', 'Sport', 'Thriller', 'War', 'Western'];
   const browseViews = Object.fromEntries(['movies', 'anime', 'cartoons', 'series'].map(tab =>
@@ -58,7 +59,10 @@
   let nativeRequest;
   let nativeMetadata;
   let lastFocus;
+  let keyboardReturn;
+  let resultFocus;
   let providerSelection;
+  let gogoPreview;
   let playbackPort;
 
   function reportPlaybackView() {
@@ -124,18 +128,35 @@
     const fraction = record ? Math.min(1, record.time / record.duration) : 0;
     return fraction > 0 ? '<span class="progress-wrap" aria-hidden="true"><span class="progress-bar" style="width:' + Math.round(100 * fraction) + '%"></span></span>' : '';
   }
-  function card(item) {
+  function card(item, cardAction = 'detail') {
     indexed.set(item.id, item);
-    const metadata = [item.year, item.format, item.kind === 'live' && tv.audioLabel(item), item.provider].filter(Boolean).join(' · ');
-    return '<button class="card" data-action="detail" data-id="' + esc(item.id) + '" aria-label="' + esc(item.title + ' · ' + metadata) + '">' +
-      art(item, false) + '<span class="card-text"><span class="card-title">' + esc(item.title) + '</span><span class="card-meta">' + esc(metadata) + '</span></span></button>';
+    const clock = cardAction === 'play' && resumable(item) ? playerControls.time(resumePoint(item)) + ' watched' : '';
+    const tracks = trackSummary(item).join(' · ');
+    const metadata = [item.year, item.format, clock, item.provider].filter(Boolean).join(' · ');
+    const series = cardAction === 'play' && providerSeries(item);
+    return '<button class="card" data-action="' + cardAction + '" data-id="' + esc(item.id) + '"' +
+      (series ? ' data-resume-series="' + esc(series) + '"' : '') + ' aria-label="' +
+      esc([(cardAction === 'play' ? 'Continue ' : '') + item.title, metadata, tracks].filter(Boolean).join(' · ')) + '">' +
+      art(item, false) + '<span class="card-text"><span class="card-title">' + esc(item.title) + '</span><span class="card-meta">' + esc(metadata) + '</span>' +
+      (tracks ? '<span class="card-meta">' + esc(tracks) + '</span>' : '') + '</span></button>';
   }
-  function shelf(title, items, tab) {
+
+  function trackSummary(item) {
+    if (item.kind === 'live') return [tv.audioLabel(item)];
+    const streams = item.streams || [];
+    const languages = [...new Set(streams.flatMap(stream => stream.audioLanguages || []).map(tv.languageName).filter(Boolean))];
+    const audio = item.gogoAudio ? (item.gogoAudio === 'dub' ? 'Dubbed audio' : 'Original audio') : languages.slice(0, 3).join(' / ');
+    const captions = streams.flatMap(stream => stream.subtitles || []).filter(track => https(track.url));
+    const captionsLabel = captions.some(track => tv.english(track.lang || track.label)) ? 'English subtitles' :
+      captions.length ? 'Subtitles available' : '';
+    return [audio, captionsLabel].filter(Boolean);
+  }
+  function shelf(title, items, tab, cardAction) {
     if (!items.length) return '';
     return '<section class="shelf"><div class="shelf-head"><h2>' + esc(title) + '</h2>' +
       (tab ? '<button class="text-button" data-action="tab" data-tab="' + esc(tab) + '">View all ' +
         esc(tab === 'series' ? 'series' : catalog.sectionNames[tab].toLowerCase()) + '</button>' : '') +
-      '</div><div class="rail">' + items.map(card).join('') + '</div></section>';
+      '</div><div class="rail">' + items.map(item => card(item, cardAction)).join('') + '</div></section>';
   }
   function providerLinks(category) {
     const options = catalog.providers.filter(provider => !category || provider.category === category || provider.category === 'all');
@@ -147,14 +168,16 @@
   }
   function resumable(item) {
     const record = data.progress[item.id];
-    return record && record.duration > 0 && record.time > 5 && record.time / record.duration < .96;
+    return record && !record.completed && record.duration > 0 && record.time > 5 &&
+      (item.gogoanime || item.vidsrc ? record.time < record.duration : record.time / record.duration < .96);
   }
   function playButton(item) {
     const playIcon = '<span class="play-icon" aria-hidden="true"></span>';
     if (item.kind === 'collection' || (!item.episodeInfo && (item.gogoanime || item.vidsrc && item.vidsrc.type === 'tv'))) {
       return action('Episodes', 'episodes', ' primary', item);
     }
-    return action(playIcon + (item.kind === 'live' ? 'Watch live' : resumable(item) ? 'Resume' : 'Watch now'), 'play', ' primary', item);
+    return action(playIcon + (item.kind === 'live' ? 'Watch live' : resumable(item) ? (item.gogoanime ? 'Continue episode' : 'Resume') : 'Watch now'),
+      'play', ' primary', item);
   }
   function installedAddon(item) {
     return item.addon && enabledAddons().find(addon => addon.url === item.addon.url);
@@ -319,19 +342,17 @@
   }
 
   function renderHome() {
-    const watching = Object.values(data.progress).filter(record => record && record.item && resumable(record.item) && (!record.item.addon || installedAddon(record.item)))
-      .sort((a, b) => b.updated - a.updated).map(record => record.item);
     return '<section class="hero" id="featured" aria-label="Featured titles"><div class="hero-image" aria-hidden="true">' +
       '<img alt="" decoding="async"><img alt="" decoding="async"></div><div class="hero-copy"><div class="hero-content"></div>' +
       '<div class="featured-controls" role="group" aria-label="Featured titles controls">' +
       '<button data-action="featured-prev" aria-label="Previous featured title">‹</button>' +
       '<button data-action="featured-next" aria-label="Next featured title">›</button>' +
       '<button data-action="featured-pause"></button></div></div></section>' +
-      '<div class="shelves">' + shelf('Continue watching', watching.slice(0, 12)) +
+      '<div class="shelves">' + shelf('Continue watching', continueWatching(), null, 'play') +
       shelf('Open movie library', catalog.titles.filter(item => item.kind === 'archive' || item.kind === 'file').slice(0, 12)) +
       '<div id="home-catalog" class="shelves">' + catalogShelves() + '</div></div>';
   }
-  function renderCategory(tab) {
+  function renderCategory(tab, anchor) {
     const view = browseViews[tab];
     const name = tab === 'series' ? 'TV Series' : catalog.sectionNames[tab];
     return '<div class="page"><h1 class="page-title">' + name + '</h1>' +
@@ -339,7 +360,7 @@
       '<div class="filters catalog-sort" role="group" aria-label="Sort titles"><span>Sort</span>' +
       [['trending', 'Trending'], ['newest', 'Newest'], ['title', 'A–Z']].map(([key, label]) =>
         filterButton('catalog-sort', 'sort', key, label, view.sort)).join('') + '</div>' +
-      '<div id="category-catalog">' + categoryGrid(view) + '</div></div>';
+      '<div id="category-catalog">' + categoryGrid(view, anchor) + '</div></div>';
   }
 
   function filterButton(actionName, field, key, label, selected) {
@@ -357,7 +378,7 @@
       '"' + (canAdvance && !busy ? '' : ' disabled') + '>Next ›</button></nav>';
     const used = Boolean(page || canAdvance);
     const cards = items.slice(start, start + pageSize);
-    return (used ? pager('top') : '') + (cards.length ? '<div class="grid">' + cards.map(card).join('') + '</div>' : '') +
+    return (used ? pager('top') : '') + (cards.length ? '<div class="grid">' + cards.map(item => card(item)).join('') + '</div>' : '') +
       (used && cards.length > 6 ? pager('bottom') : '');
   }
 
@@ -366,27 +387,47 @@
   }
 
   function browseGogoanime(view) {
-    return androidClient && view.tab === 'anime' && gogoanime.canBrowse(view.genre, view.query.trim());
+    if (!androidClient || view.tab !== 'anime') return false;
+    const query = view.query.trim();
+    const topic = catalog.searchTopic(query);
+    if (!topic) return gogoanime.canBrowse(view.genre, query);
+    return !topic.origin && !topic.service && (!topic.category || topic.category === 'anime') &&
+      gogoanime.canBrowse(view.genre || topic.genre, '');
   }
 
   function browseItems(view) {
     const category = view.tab === 'series' ? 'shows' : view.tab;
     const gogo = browseGogoanime(view) && view.items.length > 0;
+    const query = view.query.trim();
+    const topic = catalog.searchTopic(query);
     const items = (gogo ? view.items : combinedCatalog(view.items)).filter(item => item.category === category && item.kind !== 'live' &&
-      catalog.hasGenre(item, view.genre) && (!view.query.trim() || catalog.match(item, view.query)));
+      catalog.hasGenre(item, view.genre) && (!query || (topic ? catalog.matchesTopic(item, topic) : catalog.match(item, query))));
     const rank = item => view.ranks.get(item.id) ?? view.ranks.get(playback.externalImdb(item)) ??
       view.ranks.get(titleKey(item)) ?? Number.MAX_SAFE_INTEGER;
     const newest = (a, b) => (Number(b.year) || 0) - (Number(a.year) || 0);
+    if (query && !topic) return items.sort((a, b) => catalog.match(b, query) - catalog.match(a, query) || rank(a) - rank(b));
     if (view.sort === 'title') return items.sort((a, b) => a.title.localeCompare(b.title));
     if (view.sort === 'newest' && !gogo) return items.sort(newest);
     return items.sort((a, b) => rank(a) - rank(b) || (b.votes || 0) - (a.votes || 0) || newest(a, b));
   }
 
-  function categoryGrid(view) {
+  function resultPage(items, page, anchor) {
+    if (anchor?.item) {
+      let index = items.findIndex(item => item.id === anchor.item.id);
+      if (index < 0) index = items.findIndex(item => sameListing(item, anchor.item));
+      if (index >= 0) return Math.floor(index / pageSize);
+    }
+    return Math.min(page, Math.max(0, Math.ceil(items.length / pageSize) - 1));
+  }
+
+  function categoryGrid(view, anchor) {
     const items = browseItems(view);
-    view.page = Math.min(view.page, Math.max(0, Math.ceil(items.length / pageSize) - 1));
-    const message = view.busy ? 'Checking more titles…' : view.notice;
+    view.page = resultPage(items, view.page, anchor);
+    const retry = view.failed && browseGogoanime(view);
+    const message = view.busy ? (retry ? 'Reconnecting to Gogoanime…' : 'Checking more titles…') :
+      retry && navigator.onLine === false ? 'You’re offline. ZukiBox will retry Gogoanime when you reconnect.' : view.notice;
     return (message ? '<p class="status" role="status">' + esc(message) + '</p>' : '') +
+      (retry ? action('Retry Gogoanime', 'catalog-retry') : '') +
       (!items.length && !view.busy ? '<p class="empty">No playable titles match these filters yet.</p>' : '') +
       resultPages(items, view.page, 'catalog-page', view.more, view.busy);
   }
@@ -399,14 +440,16 @@
 
   async function loadBrowse(view, target) {
     if (view.busy || !view.more || target === undefined && view.loaded) return;
+    clearTimeout(view.retryTimer);
+    target = target ?? view.retryPage;
     const controller = new AbortController();
     view.controller = controller;
     view.busy = true;
-    view.loaded = true;
     view.notice = '';
     if (state.tab === view.tab) refreshCatalog();
     const category = view.tab === 'series' ? 'shows' : view.tab;
     const query = view.query.trim();
+    const topic = catalog.searchTopic(query);
     const gogo = browseGogoanime(view);
     const attempts = target !== undefined || gogo ? 3 : 1;
     const wanted = gogo ? ((target || 0) + 1) * pageSize : (target || 0) * pageSize + 1;
@@ -414,10 +457,19 @@
       for (let batch = 0; batch < attempts; batch++) {
         const result = await addons.limited(signal => {
           const request = AbortSignal.any ? AbortSignal.any([signal, controller.signal]) : signal;
-          return gogo ? gogoanime.browsePage(view.genre, query, view.sort, view.cursor, request) :
-            addons.browsePage(category, view.genre, query, view.cursor, primaryAddons(), androidClient, request);
+          if (gogo) return gogoanime.browsePage(view.genre || (topic?.genre || ''), topic ? '' : query, view.sort, view.cursor, request);
+          if (topic) {
+            const metadata = builtInAddons.then(metadataAddons);
+            const sources = [metadata.then(listings => addons.find(primaryAddons(), query, request, listings, () => {}))];
+            if (androidClient) sources.push(addons.findIndexed(query, request, metadata, () => {}));
+            return Promise.all(sources).then(results => ({items: results.flat(), rankings: [], cursor: view.cursor, more: false}));
+          }
+          return addons.browsePage(category, view.genre, query, view.cursor, primaryAddons(), androidClient, request);
         }, 11000);
         if (controller.signal.aborted) return;
+        if (gogo && !view.cursor.page && !query && !view.genre && view.sort === 'trending' && result.items.length) {
+          state.automatic.gogoanime = result.items;
+        }
         view.cursor = result.cursor;
         view.more = result.more;
         for (const title of result.rankings) {
@@ -432,15 +484,31 @@
       }
       if (target !== undefined && browseItems(view).length > target * pageSize) view.page = target;
       else if (target !== undefined && !view.notice && view.more) view.notice = 'No more playable titles in this batch. Select Next to check further.';
+      view.loaded = true;
+      view.failed = false;
+      view.retries = 0;
+      view.retryPage = undefined;
     } catch (_) {
-      if (view.controller === controller) view.notice = gogo ? 'Gogoanime is unavailable. Select Next to retry.' :
-        'Online catalogs are unavailable. Select Next to retry.';
+      if (view.controller !== controller || controller.signal.aborted) return;
+      view.loaded = false;
+      view.failed = true;
+      view.retryPage = target;
+      view.notice = gogo ? 'Gogoanime didn’t respond.' : 'Online catalogs are unavailable. Select Next to retry.';
     } finally {
       if (view.controller === controller) {
         view.busy = false;
         if (state.tab === view.tab) {
           refreshCatalog();
-          if (target !== undefined && !state.modal) focusPage('catalog-page', 1);
+          if (target !== undefined && !state.modal && !view.failed) focusPage('catalog-page', 1);
+          const delay = gogoRetryDelays[view.retries || 0];
+          if (gogo && view.failed && delay && navigator.onLine !== false && !document.hidden) {
+            view.retries = (view.retries || 0) + 1;
+            view.retryTimer = setTimeout(() => {
+              if (state.tab === view.tab && !document.hidden) loadBrowse(view);
+            }, delay);
+          }
+        } else if (gogo && state.tab === 'home') {
+          refreshCatalog();
         }
       }
     }
@@ -450,7 +518,9 @@
     if (view.controller) view.controller.abort();
     view.controller = null;
     clearTimeout(view.timer);
-    Object.assign(view, {page: 0, items: [], ranks: new Map(), cursor: {}, more: true, loaded: false, busy: false, notice: ''});
+    clearTimeout(view.retryTimer);
+    Object.assign(view, {page: 0, items: [], ranks: new Map(), cursor: {}, more: true, loaded: false,
+      busy: false, failed: false, retries: 0, retryPage: undefined, notice: ''});
     refreshCatalog();
     view.timer = setTimeout(() => loadBrowse(view), delay);
   }
@@ -539,7 +609,7 @@
   function renderSaved() {
     const available = data.saved.filter(item => item.kind !== 'external' && (!item.addon || installedAddon(item)));
     return '<div class="page"><h1 class="page-title">My List</h1><p class="page-copy">Titles saved on this TV or browser.</p>' +
-      (available.length ? '<div class="grid">' + available.map(card).join('') + '</div>' :
+      (available.length ? '<div class="grid">' + available.map(item => card(item)).join('') + '</div>' :
         '<p class="empty">Open a title and choose Add to My List.</p>' + action('Browse titles', 'home')) + '</div>';
   }
   function keyboardKeys(url) {
@@ -578,9 +648,8 @@
           esc(entry.id) + '" aria-label="Remove ' + esc(entry.name) + '">Remove</button></article>').join('') + '</div>' :
         '<p class="empty">No add-ons installed.</p>') + '</section></div>';
   }
-  function render() {
+  function render(anchor = browse.contains(document.activeElement) ? focusAnchor() : null) {
     clearTimeout(featured.timer);
-    const anchor = browse.contains(document.activeElement) ? focusAnchor() : null;
     tabButtons.forEach(button => {
       if (button.dataset.tab === state.tab) button.setAttribute('aria-current', 'page');
       else button.removeAttribute('aria-current');
@@ -594,8 +663,8 @@
     else if (state.tab === 'shows') browse.innerHTML = renderTV();
     else if (state.tab === 'search') {
       browse.innerHTML = renderSearch();
-      renderResults();
-    } else browse.innerHTML = renderCategory(state.tab);
+      renderResults(anchor);
+    } else browse.innerHTML = renderCategory(state.tab, anchor);
     wireImages(browse);
     if (anchor) restoreFocus(anchor);
   }
@@ -609,25 +678,49 @@
     if (item.direct || item.kind === 'archive' || item.kind === 'blender') return 3;
     return 1;
   }
+
+  function listingType(item) {
+    if (item.kind === 'live' || item.kind === 'external' && item.id.startsWith('live-')) return 'live';
+    if (item.vidsrc) return item.vidsrc.type === 'tv' ? 'series' : 'movie';
+    if (item.addon) return item.addon.type === 'anime' ? 'series' : item.addon.type;
+    if (item.mediaType) return item.mediaType;
+    if (item.kind === 'collection' || item.category === 'shows' || item.episodeInfo || item.gogoanime && item.format !== 'Anime movie') return 'series';
+    return 'movie';
+  }
+
+  function sameListing(a, b) {
+    if (!a || !b || listingType(a) !== listingType(b)) return false;
+    if (a.id === b.id || a.alternates?.some(source => source.id === b.id)) return true;
+    const aId = playback.externalImdb(a);
+    const bId = playback.externalImdb(b);
+    if (aId && bId) return aId === bId;
+    if (a.gogoanime && b.gogoanime && a.gogoanime !== b.gogoanime) return false;
+    const first = catalog.listingInfo(a);
+    const second = catalog.listingInfo(b);
+    return a.category === b.category && first.title === second.title &&
+      (!first.year || !second.year || first.year === second.year);
+  }
+
   function mergeResults(items) {
     const groups = [];
     const titles = new Map();
     const imdb = new Map();
     const sources = items.flatMap(item => item.alternates ? [{...item, alternates: undefined}, ...item.alternates] : [item]);
     sources.forEach(item => {
-      const live = item.kind === 'live' || item.kind === 'external' && item.id.startsWith('live-');
-      const id = item.vidsrc && item.vidsrc.id || item.addon && item.addon.key;
-      const externalId = /^tt\d+$/.test(id) ? id : '';
-      const suffix = item.title.match(/\s*\(\s*((?:18|19|20)\d{2})\s*\)\s*$/);
-      const title = suffix ? item.title.slice(0, suffix.index) : item.title;
-      const year = item.year || (suffix ? suffix[1] : '');
-      const key = [catalog.norm(title), item.category, live ? item.country : ''].join('|');
+      const type = listingType(item);
+      const live = type === 'live';
+      const externalId = live ? '' : playback.externalImdb(item);
+      const reference = externalId && externalId + '/' + type;
+      const {title, year} = catalog.listingInfo(item);
+      const key = [title, type, item.category, live ? item.country : ''].join('|');
       const matches = titles.get(key) || [];
-      let group = imdb.get(externalId) || matches.find(match => {
+      const compatible = matches.filter(match => {
         const anime = match.sources.get('Gogoanime');
         return (!match.year || !year || match.year === year) && (!match.externalId || !externalId || match.externalId === externalId) &&
           (!item.gogoanime || !anime || anime.id === item.id);
       });
+      let group = imdb.get(reference) || compatible.find(match => year && match.year === year) ||
+        (compatible.length === 1 ? compatible[0] : null);
       if (!group) {
         group = {year, externalId, votes: 0, service: '', sources: new Map()};
         groups.push(group);
@@ -641,7 +734,7 @@
       group.service = group.service || item.service;
       if (externalId) {
         group.externalId = externalId;
-        imdb.set(externalId, group);
+        imdb.set(reference, group);
       }
       const source = item.addon ? item.addon.url : live ? item.direct || item.id : item.provider || item.id;
       const current = group.sources.get(source);
@@ -657,31 +750,32 @@
       const classified = alternates.find(item => item.country && (item.category === 'anime' ||
         item.category === 'cartoons' && (first.category === 'movies' || first.category === 'shows')));
       return Object.assign({}, first, classified && {category: classified.category, country: classified.country},
-        {alternates, votes: group.votes, service: group.service, imdbId: group.externalId || first.imdbId});
+        {year: first.year || group.year, alternates, votes: group.votes, service: group.service, imdbId: group.externalId || first.imdbId});
     });
   }
-  function renderResults() {
+  function renderResults(anchor) {
     const panel = document.getElementById('results');
     if (!panel) return;
-    const selected = document.activeElement;
-    const focusKey = panel.contains(selected) ? actionKey(selected) : '';
+    if (state.modal) {
+      state.refreshOnClose = true;
+      return;
+    }
+    const selected = anchor || (panel.contains(document.activeElement) ? focusAnchor() : null);
     const category = state.filter;
     const results = state.results.filter(item => (category === 'all' || item.category === category) && catalog.hasGenre(item, state.searchGenre));
     const query = state.query.trim();
     const topic = catalog.searchTopic(query);
     const filters = Object.assign({all: 'All'}, catalog.sectionNames);
     const count = results.length;
-    state.searchPage = Math.min(state.searchPage, Math.max(0, Math.ceil(count / pageSize) - 1));
+    state.searchPage = resultPage(results, state.searchPage, selected);
     panel.innerHTML = '<div class="filters" aria-label="Search categories">' + Object.entries(filters).map(entry =>
       '<button data-action="filter" data-filter="' + esc(entry[0]) + '" aria-pressed="' + (category === entry[0]) + '">' + esc(entry[1]) + '</button>').join('') + '</div>' +
       '<p class="status" role="status">' + esc(state.searchStatus || (topic ? topic.label : query ? '' : 'Search by title, genre, or country.')) + '</p>' +
       (count ? resultPages(results, state.searchPage, 'search-page', false, false) : ((query || state.searchGenre) && !state.searchBusy ?
         '<p class="empty">No free in-app stream found for this search.</p><button class="action" data-action="home">Browse free titles</button>' : ''));
     wireImages(panel);
-    if (focusKey) {
-      const target = Array.from(panel.querySelectorAll('[data-action]')).find(button => actionKey(button) === focusKey);
-      if (target) focus(target, false);
-    }
+    if (selected && selected.key) restoreFocus(selected, false, candidates(), panel.querySelector('.card, [data-action]'));
+    focusSearchResult();
   }
   function mergeSearchResults(items, query) {
     if (!query) return mergeResults(items);
@@ -766,17 +860,20 @@
 
   function refreshCatalog() {
     const panel = document.getElementById(state.tab === 'home' ? 'home-catalog' : 'category-catalog');
-    if (!panel || state.modal) return;
-    const current = document.activeElement;
-    const key = panel.contains(current) ? actionKey(current) : '';
+    if (!panel) return;
+    if (state.modal) {
+      state.refreshOnClose = true;
+      return;
+    }
+    const anchor = panel.contains(document.activeElement) ? focusAnchor() : null;
     const rails = Array.from(panel.querySelectorAll('.rail')).map(rail => rail.scrollLeft);
     panel.innerHTML = state.tab === 'home' ? catalogShelves() : state.tab === 'shows' ? tvCatalog() :
-      categoryGrid(browseViews[state.tab]);
+      categoryGrid(browseViews[state.tab], anchor);
     Array.from(panel.querySelectorAll('.rail')).forEach((rail, index) => { rail.scrollLeft = rails[index] || 0; });
     wireImages(panel);
     if (state.tab === 'home') updateFeatured();
-    if (key) focus(Array.from(panel.querySelectorAll('[data-action]:not(:disabled)')).find(node => actionKey(node) === key) ||
-      panel.querySelector('.card, [data-action]:not(:disabled)'), false);
+    if (anchor) restoreFocus(anchor, false, candidates(), panel.querySelector('.card, [data-action]:not(:disabled)'));
+    focusSearchResult();
   }
 
   function loadLibraries() {
@@ -792,16 +889,32 @@
     sources.publisherCatalog(items => publish('publishers', items)).catch(() => {});
     addons.limited(signal => sources.nasaCatalog('', signal), 9000).then(items => publish('nasa', items)).catch(() => {});
     addons.limited(sources.blenderCatalog, 9000).then(items => publish('blender', items)).catch(() => {});
-    if (androidClient) {
-      addons.limited(signal => gogoanime.browsePage('', '', 'trending', {}, signal), 10000)
-        .then(({items}) => { if (items.length) publish('gogoanime', items); }).catch(() => {});
-    }
+    loadGogoPreview();
     ['movies', 'cartoons'].forEach(category => {
       addons.limited(signal => catalog.searchArchive('', signal, category), 8500).then(items => {
         state.library[category] = items;
         refreshCatalog();
       }).catch(() => {});
     });
+  }
+
+  function loadGogoPreview() {
+    if (!androidClient || gogoPreview || state.automatic.gogoanime || navigator.onLine === false) return;
+    gogoPreview = addons.limited(signal => gogoanime.browsePage('', '', 'trending', {}, signal), 11000)
+      .then(({items}) => {
+        if (!items.length) return;
+        state.automatic.gogoanime = items;
+        if (state.tab === 'home') refreshCatalog();
+      }).catch(() => {}).finally(() => { gogoPreview = null; });
+  }
+
+  function recoverGogoCatalog() {
+    if (document.hidden || navigator.onLine === false) return;
+    const view = browseViews[state.tab];
+    if (view && view.failed && browseGogoanime(view)) {
+      view.retries = 0;
+      loadBrowse(view);
+    } else if (state.tab === 'home') loadGogoPreview();
   }
 
   function reloadAddons() {
@@ -887,6 +1000,9 @@
   function go(tab, fromHistory) {
     if (savedTabs.indexOf(tab) === -1) tab = 'home';
     if (state.tab !== tab) {
+      state.keyboard = false;
+      keyboardReturn = null;
+      resultFocus = null;
       if (!fromHistory) {
         const address = new URL(location.href);
         address.hash = tab === 'home' ? '' : tab;
@@ -901,7 +1017,11 @@
     else if (tab === 'addons') focus(document.getElementById('addon-input'), false);
     if (tab === 'search' && state.results.length === 0) scheduleSearch(state.query, true);
     if (tab === 'shows') loadChannels();
-    if (browseViews[tab]) loadBrowse(browseViews[tab]);
+    if (tab === 'home') loadGogoPreview();
+    if (browseViews[tab]) {
+      if (browseViews[tab].failed) browseViews[tab].retries = 0;
+      loadBrowse(browseViews[tab]);
+    }
   }
   function openModal(kind, item, fromHistory) {
     clearTimeout(featured.timer);
@@ -942,15 +1062,17 @@
     state.refreshOnClose = false;
     [navbar, browse, footer].forEach(element => element.removeAttribute('inert'));
     document.body.style.overflow = '';
-    if (refresh) render();
+    if (refresh) render(state.returnFocus);
     restoreFocus(state.returnFocus, true);
     state.returnFocus = null;
     scheduleFeatured();
   }
   function actionKey(element) {
-    if (!element || !element.dataset.action) return '';
-    return ['action', 'id', 'tab', 'filter', 'mode', 'country', 'genre', 'sort', 'audio', 'step', 'position']
-      .map(key => element.dataset[key]).join('|');
+    if (!element) return '';
+    if (element.dataset.resumeSeries) return 'resume|' + element.dataset.resumeSeries;
+    if (!element.dataset.action && element.id) return 'id|' + element.id;
+    const keys = ['action', 'id', 'tab', 'filter', 'mode', 'country', 'genre', 'sort', 'audio', 'step', 'position', 'episode', 'track', 'page', 'key'];
+    return keys.some(key => element.dataset[key] !== undefined) ? keys.map(key => element.dataset[key]).join('|') : '';
   }
   function closeButton() {
     return '<button class="action close" data-action="close" aria-label="Close">Close</button>';
@@ -969,8 +1091,9 @@
       art(item, true) + '<div class="detail-copy"><div class="dialog-head">' +
       '<div><p class="kicker">' + esc(catalog.sectionNames[item.category]) + '</p><h2 id="dialog-title">' + esc(item.title) + '</h2></div>' + closeButton() + '</div>' +
       metaLine(item, true) + (item.description ? '<p>' + esc(item.description) + '</p>' : '') +
-      '<p class="source-label">Source · ' + esc(item.provider) + (item.kind === 'live' ? ' · ' + esc(tv.audioLabel(item)) : '') +
+      '<p class="source-label">' + esc(['Source', item.provider, ...trackSummary(item)].filter(Boolean).join(' · ')) +
       (item.credit ? ' · ' + (https(item.license) ? link(esc(item.credit), item.license, 'license') : esc(item.credit)) : '') + '</p>' +
+      (resumable(item) ? '<p class="status">Last watched at ' + esc(playerControls.time(resumePoint(item))) + '</p>' : '') +
       '<div class="actions">' + playButton(item) + action(saved ? 'Remove from My List' : 'Add to My List', 'save', '', item) +
       (item.addon && item.episodeInfo && installedAddon(item) ? action('More episodes', 'episodes', '', item) : '') +
       '</div>' + (otherSources ? '<div class="actions" aria-label="Other sources">' + otherSources + '</div>' : '') + '</div></section>';
@@ -997,15 +1120,17 @@
       '" role="dialog" aria-modal="true" aria-labelledby="dialog-title">' +
       '<div class="dialog-head"><h2 id="dialog-title">' + esc(item.title) + ' episodes</h2>' + closeButton() + '</div>' +
       '<p class="status" role="status">Loading episodes…</p>' + (gogo ?
+        '<button class="action" data-retry-episodes hidden>Retry episodes</button>' +
         '<div class="filters" data-episode-audio role="group" aria-label="Audio" hidden></div>' +
         '<div class="filters" data-episode-ranges role="group" aria-label="Episode ranges" hidden></div>' : '') +
       '<div class="episode-list"></div></section>';
     const status = overlay.querySelector('.status');
     const list = overlay.querySelector('.episode-list');
+    const retry = overlay.querySelector('[data-retry-episodes]');
     focus(overlay.querySelector('[data-action="close"]'), false);
-    const available = gogo ? addons.limited(signal => gogoanime.episodeList(item, signal), 11000) : builtIn ?
+    const available = () => gogo ? addons.limited(signal => gogoanime.episodeList(item, signal), 11000) : builtIn ?
       Promise.resolve(item.episodes) : indexedSource ? addons.indexedEpisodes(item) : addons.episodes(provider, item);
-    available.then(result => {
+    function renderEpisodes(result) {
       if (!list.isConnected) return;
       const episodes = gogo ? result.episodes : result;
       status.textContent = episodes.length ? (builtIn || gogo ? '' : 'Select an episode to check its free streams.') :
@@ -1017,7 +1142,9 @@
           const label = gogo ? 'Episode ' + episode.number :
             [episode.season && 'S' + episode.season, episode.number && 'E' + episode.number, episode.name].filter(Boolean).join(' ') ||
             'Episode ' + (start + index + 1);
-          return '<button class="action" data-episode="' + (start + index) + '">' + esc(label) + '</button>';
+          const record = (gogo || indexedSource) && data.progress[providerEpisodeItem(item, episode).id];
+          return '<button class="action" data-episode="' + (start + index) + '">' + esc(label) +
+            (record && record.completed ? ' <span class="episode-state">Watched</span>' : '') + '</button>';
         }).join('');
       }
       const selection = gogo ? gogoEpisodeControls(list.parentElement, episodes, perPage, result.audio, showPage) : null;
@@ -1026,7 +1153,8 @@
         const index = episodes.indexOf(episode);
         if (!list.isConnected || index < 0) return null;
         const range = list.parentElement.querySelector('[data-episode-ranges] [data-page="' + Math.floor(index / perPage) + '"]');
-        if (range) range.click();
+        if (range && range.getAttribute('aria-pressed') !== 'true') range.click();
+        else showPage(Math.floor(index / perPage));
         return focusAnchor(list.querySelector('[data-episode="' + index + '"]'));
       }
       list.addEventListener('click', event => {
@@ -1042,16 +1170,28 @@
         playback.then(video => {
           if (!list.isConnected) return;
           indexed.set(video.id, video);
-          if (gogo) {
-            status.textContent = '';
-            focus(button, false);
-          }
+          status.textContent = '';
+          focus(button, false);
           playItem(video, episodes, episodeFocus);
         }).catch(error => {
           if (list.isConnected) status.textContent = error.message;
         }).then(() => { delete list.dataset.checking; });
       });
-    }).catch(error => { if (list.isConnected) status.textContent = error.message || 'Episodes are unavailable.'; });
+    }
+    function loadEpisodes() {
+      status.textContent = 'Loading episodes…';
+      if (retry) retry.hidden = true;
+      available().then(renderEpisodes).catch(error => {
+        if (!list.isConnected) return;
+        status.textContent = error.message || 'Episodes are unavailable.';
+        if (retry) retry.hidden = false;
+      });
+    }
+    if (retry) retry.onclick = () => {
+      focus(overlay.querySelector('[data-action="close"]'), false);
+      loadEpisodes();
+    };
+    loadEpisodes();
   }
 
   function gogoEpisodeControls(picker, episodes, perPage, audio, showPage) {
@@ -1096,29 +1236,80 @@
     return androidClient && (item.gogoanime ? gogoanime.playerPath(item) : vidsrc.playerPath(item));
   }
 
+  function providerSeries(item) {
+    if (!item.episodeInfo) return '';
+    if (item.gogoanime) return 'gogoanime:' + item.gogoanime;
+    return item.vidsrc && item.vidsrc.type === 'tv' ? 'vidsrc:' + item.vidsrc.id : '';
+  }
+
+  function providerEpisodeItem(item, episode) {
+    return item.gogoanime ? gogoanime.watchEpisode(item, episode, item.gogoAudio) : vidsrc.episodeItem(item, episode);
+  }
+
+  function continueWatching() {
+    const series = new Set();
+    const records = Object.values(data.progress).filter(record => record && record.item && record.item.id)
+      .sort((a, b) => b.updated - a.updated);
+    const items = [];
+    for (const record of records) {
+      const item = record.item;
+      if (item.addon && !installedAddon(item) || !androidClient && (item.gogoanime || item.vidsrc)) continue;
+      const key = providerSeries(item);
+      if (key && series.has(key)) continue;
+      if (key && (record.completed || resumable(item))) series.add(key);
+      if (resumable(item)) items.push(item);
+      else if (key && record.completed && record.nextEpisode) items.push(providerEpisodeItem(item, record.nextEpisode));
+      if (items.length === 12) break;
+    }
+    return items;
+  }
+
   function playItem(item, episodes, episodeFocus) {
     if (!item.vidsrc && !item.gogoanime) { openModal('player', item); return; }
     if (androidClient && item.gogoanime && !item.episodeInfo) { openModal('episodes', item); return; }
     const path = providerPath(item);
     if (path) {
-      const selection = {item, episodes: episodes || (item.episodeInfo ? null : []), episodeFocus, focus: focusAnchor()};
+      const selection = {item, path, episodes: episodes || (item.episodeInfo ? null : []), episodeFocus, focus: focusAnchor(), completed: false};
       providerSelection = selection;
       if (!episodes && item.episodeInfo) {
         const available = item.gogoanime ? addons.limited(signal => gogoanime.episodeList(item, signal), 11000)
           .then(result => result.episodes) : addons.indexedEpisodes(item);
-        available.then(list => { selection.episodes = list; }).catch(() => { selection.episodes = []; });
+        available.then(list => {
+          selection.episodes = list;
+          const record = selection.completed && data.progress[selection.item.id];
+          if (record && record.completed) {
+            record.nextEpisode = followingProviderEpisode(selection, true);
+            persist();
+            if (!providerSelection && !state.modal && state.tab === 'home') render();
+          }
+        }).catch(() => { selection.episodes = []; });
       }
-      location.assign(path);
+      const resumeAt = item.vidsrc && Math.floor(resumePoint(item));
+      location.assign(path + (resumeAt > 0 && resumeAt <= 9999999 ? '?resumeAt=' + resumeAt : ''));
     }
   }
 
-  function followingProviderEpisode() {
-    const selection = providerSelection;
+  function followingProviderEpisode(selection = providerSelection, unwatched = false) {
     const current = selection && selection.item.episodeInfo;
     if (!current || !selection.episodes) return null;
     const index = selection.episodes.findIndex(episode => String(episode.number) === String(current.number) &&
       Number(episode.season || 0) === Number(current.season || 0));
-    return index >= 0 ? selection.episodes[index + 1] || null : null;
+    if (index < 0) return null;
+    if (!unwatched) return selection.episodes[index + 1] || null;
+    return selection.episodes.slice(index + 1).find(episode => {
+      const record = data.progress[providerEpisodeItem(selection.item, episode).id];
+      return !record || !record.completed;
+    }) || null;
+  }
+
+  function providerProgress(time, duration, status, path) {
+    const selection = providerSelection;
+    if (!selection || path && path !== selection.path) return;
+    if (status === 'playing') selection.completed = false;
+    if (status === 'completed') {
+      selection.completed = true;
+      saveProgress(selection.item, time, duration, true, followingProviderEpisode(selection, true));
+    } else if (!selection.completed && !data.progress[selection.item.id]?.completed) saveProgress(selection.item, time, duration);
   }
 
   function showCountries() {
@@ -1453,10 +1644,15 @@
     } catch (_) { return; }
     saveProgress(player.item, time, duration);
   }
-  function saveProgress(item, time, duration) {
-    if (item.kind === 'live' || !Number.isFinite(time) || !Number.isFinite(duration) || duration <= 0) return;
-    if (time < 3 && !data.progress[item.id]) return;
-    data.progress[item.id] = {time, duration, item, updated: Date.now()};
+  function saveProgress(item, time, duration, completed = false, nextEpisode = null) {
+    if (item.kind === 'live') return;
+    const previous = data.progress[item.id];
+    const valid = Number.isFinite(time) && time >= 0 && Number.isFinite(duration) && duration > 0;
+    if (!completed && (!valid || time < 3 && !previous)) return;
+    if (!valid) duration = previous ? previous.duration : 0;
+    time = completed ? duration : Math.min(time, duration);
+    if (previous && previous.time === time && previous.duration === duration && Boolean(previous.completed) === completed) return;
+    data.progress[item.id] = {time, duration, item, updated: Date.now(), ...(completed ? {completed, nextEpisode} : {})};
     const records = Object.values(data.progress).sort((a, b) => b.updated - a.updated);
     records.slice(100).forEach(record => { delete data.progress[record.item.id]; });
     persist();
@@ -2036,24 +2232,29 @@
   }
 
   function focusAnchor(element = document.activeElement) {
-    return {element, key: actionKey(element), top: element ? element.getBoundingClientRect().top : 0};
+    return {element, key: actionKey(element), item: element?.matches('.card') ? indexed.get(element.dataset.id) : null,
+      top: element ? element.getBoundingClientRect().top : 0};
   }
 
-  function restoreFocus(anchor, scroll = false, options = candidates()) {
+  function restoreFocus(anchor, scroll = false, options = candidates(), fallback) {
     let target = anchor && anchor.element;
     if (!options.includes(target)) {
       target = anchor && anchor.key && options.filter(element => actionKey(element) === anchor.key)
         .sort((a, b) => Math.abs(a.getBoundingClientRect().top - anchor.top) - Math.abs(b.getBoundingClientRect().top - anchor.top))[0];
     }
-    const fallback = state.modal ? options[0] : tabButton() || document.getElementById('addon-input');
-    target = target || fallback;
+    if (!target && anchor && anchor.item) {
+      target = options.find(element => element.matches('.card') && sameListing(indexed.get(element.dataset.id), anchor.item));
+    }
+    target = target || fallback || (state.modal ? options[0] : tabButton() || document.getElementById('addon-input'));
     if (!options.includes(target)) return null;
     focus(target, scroll);
     return target;
   }
 
   function move(direction) {
-    const options = candidates();
+    const keyboard = state.keyboard && document.getElementById('keyboard');
+    const inside = keyboard && keyboard.contains(document.activeElement);
+    const options = inside ? candidates().filter(element => keyboard.contains(element)) : candidates();
     const active = options.includes(document.activeElement) ? document.activeElement : restoreFocus(lastFocus, false, options);
     if (!active) return;
     const tabIndex = tabButtons.indexOf(active);
@@ -2107,10 +2308,25 @@
     const keys = document.getElementById('keyboard');
     const toggle = document.getElementById('keyboard-toggle');
     if (!keys) return;
+    if (open && !state.keyboard) keyboardReturn = focusAnchor();
     state.keyboard = open;
     keys.hidden = !open;
     toggle.setAttribute('aria-pressed', String(open));
-    focus(open ? keys.querySelector('button') : returnFocus || toggle);
+    if (open) focus(keys.querySelector('button'));
+    else {
+      if (returnFocus) focus(returnFocus);
+      else restoreFocus(keyboardReturn, true, candidates(), toggle);
+      keyboardReturn = null;
+    }
+  }
+
+  function focusSearchResult() {
+    if (!resultFocus || document.activeElement !== resultFocus || state.keyboard || state.modal) return;
+    const card = browse.querySelector('#results .card, #category-catalog .card');
+    if (card) {
+      resultFocus = null;
+      focus(card);
+    }
   }
   function typeKey(key) {
     const input = document.getElementById(state.tab === 'addons' ? 'addon-input' : 'search-input');
@@ -2220,29 +2436,35 @@
   window.ZukiBoxRemote = {
     back: goBack,
     wake: revealControls,
+    resumeCatalog: recoverGogoCatalog,
     restoreFocus: () => restoreFocus(lastFocus),
     hasNextProviderEpisode: () => providerSelection && providerSelection.episodes === null ? null : Boolean(followingProviderEpisode()),
     takeNextProviderEpisode() {
       const episode = followingProviderEpisode();
       if (!episode) return null;
       const selection = providerSelection;
-      const item = selection.item.gogoanime ? gogoanime.watchEpisode(selection.item, episode, selection.item.gogoAudio) :
-        vidsrc.episodeItem(selection.item, episode);
+      const item = providerEpisodeItem(selection.item, episode);
       const path = providerPath(item);
       if (!path) return null;
       selection.item = item;
+      selection.path = path;
+      selection.completed = false;
       indexed.set(item.id, item);
       if (selection.episodeFocus) selection.focus = selection.episodeFocus(episode) || selection.focus;
-      return {path};
+      return {path, resumeAt: item.vidsrc ? Math.floor(resumePoint(item)) : 0};
     },
+    providerProgress,
     providerClosed(useAlternate, position, duration) {
       const selection = providerSelection;
+      providerProgress(position, duration, 'progress');
       providerSelection = null;
-      restoreFocus(selection && selection.focus || lastFocus, Boolean(selection && selection.episodeFocus));
+      const episode = selection?.episodeFocus?.(selection.item.episodeInfo);
+      restoreFocus(episode || selection?.focus || lastFocus, true);
       if (useAlternate && selection) {
-        if (position > 0 && position < duration) saveProgress(selection.item, position, duration);
         openModal('player', selection.item);
-      } else if (useAlternate) reportPlaybackView();
+      } else if (state.tab === 'home' && !state.modal) render();
+      else if (state.modal) state.refreshOnClose = true;
+      if (useAlternate && !selection) reportPlaybackView();
     },
     takeNativeRequest() {
       const request = nativeRequest;
@@ -2265,7 +2487,7 @@
       if (arrows[key]) {
         if (range && (key === 'ArrowLeft' || key === 'ArrowRight')) {
           seekBy(key === 'ArrowLeft' ? -10 : 10);
-        } else if (input && !range && (key === 'ArrowLeft' || key === 'ArrowRight')) {
+        } else if (input && !range && !tvClient && (key === 'ArrowLeft' || key === 'ArrowRight')) {
           const offset = key === 'ArrowLeft' ? -1 : 1;
           const position = Math.max(0, Math.min(active.value.length, active.selectionStart + offset));
           active.setSelectionRange(position, position);
@@ -2385,6 +2607,7 @@
         break;
       }
       case 'catalog-page': turnCatalogPage(Number(button.dataset.step)); break;
+      case 'catalog-retry': recoverGogoCatalog(); break;
       case 'search-page':
         state.searchPage += Number(button.dataset.step);
         renderResults();
@@ -2470,7 +2693,9 @@
     if (event.target.id !== 'search-form') return;
     event.preventDefault();
     if (state.keyboard) setKeyboard(false, event.target.querySelector('button[type="submit"]'));
+    if (tvClient && document.activeElement === event.target.querySelector('button[type="submit"]')) resultFocus = document.activeElement;
     setTitleQuery(document.getElementById('search-input').value, true);
+    focusSearchResult();
   });
   overlay.addEventListener('pointerdown', event => {
     const player = state.player;
@@ -2509,7 +2734,7 @@
     const range = input && active.type === 'range';
     if (arrows[key] || arrows[code]) {
       const direction = arrows[key] || arrows[code];
-      if (input && (direction === 'left' || direction === 'right')) {
+      if (input && (range || !tvClient) && (direction === 'left' || direction === 'right')) {
         if (!range) return;
         event.preventDefault();
         seekBy(direction === 'left' ? -10 : 10);
@@ -2555,6 +2780,8 @@
     if (event.target.matches(navQuery) && (!state.modal || overlay.contains(event.target))) lastFocus = focusAnchor(event.target);
   });
   document.addEventListener('visibilitychange', scheduleFeatured);
+  document.addEventListener('visibilitychange', recoverGogoCatalog);
+  window.addEventListener('online', recoverGogoCatalog);
   browse.addEventListener('focusin', scheduleFeatured);
   browse.addEventListener('focusout', () => setTimeout(scheduleFeatured, 0));
 

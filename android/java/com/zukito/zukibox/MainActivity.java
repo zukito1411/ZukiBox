@@ -55,7 +55,10 @@ public final class MainActivity extends Activity {
     private FrameLayout providerPanel;
     private ProviderPointer providerPointer;
     private WebMessagePort providerEpisodePort;
+    private String providerRoute;
     private boolean providerEpisodeFinished;
+    private double providerPosition;
+    private double providerDuration;
     private Button providerNextEpisode;
     private int providerInputGeneration;
     private boolean gogoanimePlayer;
@@ -120,12 +123,15 @@ public final class MainActivity extends Activity {
                     String path = uri.getEncodedPath();
                     if (path == null || !path.startsWith("/player/")) return false;
                     String page = view.getUrl();
-                    if (ready && page != null && isApp(Uri.parse(page)) && uri.getQuery() == null && uri.getFragment() == null) {
-                        if ("/player/matroska".equals(path)) showNativePlayer();
-                        else if ("/player/matroska-metadata".equals(path)) updateNativePlayer();
+                    String query = uri.getEncodedQuery();
+                    if (ready && page != null && isApp(Uri.parse(page)) && uri.getFragment() == null
+                            && (query == null || query.matches("resumeAt=[1-9][0-9]{0,6}"))) {
+                        if (query == null && "/player/matroska".equals(path)) showNativePlayer();
+                        else if (query == null && "/player/matroska-metadata".equals(path)) updateNativePlayer();
                         else {
                             Gogoanime.Playback anime = Gogoanime.playback(path);
-                            if (anime != null || PLAYER_ROUTE.matcher(path).matches()) showProviderPlayer(path, anime, false);
+                            long resumeAt = query == null ? 0 : Long.parseLong(query.substring("resumeAt=".length()));
+                            if (anime != null || PLAYER_ROUTE.matcher(path).matches()) showProviderPlayer(path, anime, false, resumeAt);
                         }
                     }
                     return true;
@@ -275,9 +281,10 @@ public final class MainActivity extends Activity {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private void showProviderPlayer(String path, Gogoanime.Playback anime, boolean startEpisode) {
+    private void showProviderPlayer(String path, Gogoanime.Playback anime, boolean startEpisode, long resumeAt) {
         if (providerWeb != null || nativePlayer != null || fullscreenView != null) return;
         String videoPath = path.substring("/player".length());
+        providerRoute = path;
         gogoanimePlayer = anime != null;
         providerWeb = new WebView(this);
         providerWeb.setBackgroundColor(Color.BLACK);
@@ -305,7 +312,7 @@ public final class MainActivity extends Activity {
                 if (request.isForMainFrame()) {
                     if (view == providerWeb && isPlayer(uri) && "/control".equals(uri.getEncodedPath())
                             && "GET".equals(request.getMethod()) && uri.getQuery() == null && uri.getFragment() == null) {
-                        if (videoPath.startsWith("/tv/")) connectProviderEpisodes(view, Uri.parse("https://" + PLAYER_HOST));
+                        connectProviderEpisodes(view, Uri.parse("https://" + PLAYER_HOST));
                         handleProviderAction(view);
                     }
                     return true;
@@ -341,27 +348,27 @@ public final class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 Uri page = Uri.parse(url);
-                if (videoPath.startsWith("/tv/") && isPlayer(page) && "/provider-player.html".equals(page.getEncodedPath())) {
+                if (isPlayer(page) && "/provider-player.html".equals(page.getEncodedPath())) {
                     connectProviderEpisodes(view, Uri.parse("https://" + PLAYER_HOST));
                 }
             }
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                reportEmbedFailure(view, request, error.getErrorCode() != ERROR_FAILED_SSL_HANDSHAKE);
+                reportEmbedFailure(view, request, error.getErrorCode() != ERROR_FAILED_SSL_HANDSHAKE, 0);
             }
 
             @Override
             public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
                 int status = response.getStatusCode();
-                reportEmbedFailure(view, request, status == 408 || status == 429 || status >= 500);
+                reportEmbedFailure(view, request, status == 408 || status == 429 || status >= 500, status);
             }
 
-            private void reportEmbedFailure(WebView view, WebResourceRequest request, boolean transientFailure) {
+            private void reportEmbedFailure(WebView view, WebResourceRequest request, boolean transientFailure, int status) {
                 Uri url = request.getUrl();
                 if (view == providerWeb && isProviderRequest(request) && ("/embed" + videoPath).equals(url.getEncodedPath())) {
                     view.evaluateJavascript("window.ZukiBoxRemote && window.ZukiBoxRemote.embedFailed("
-                            + JSONObject.quote(url.toString()) + "," + transientFailure + ")", null);
+                            + JSONObject.quote(url.toString()) + "," + transientFailure + "," + status + ")", null);
                 }
             }
         });
@@ -389,6 +396,7 @@ public final class MainActivity extends Activity {
         Uri.Builder bundledPlayer = new Uri.Builder().scheme("https").authority(PLAYER_HOST)
                 .path("/provider-player.html").appendQueryParameter("video", videoPath);
         if (startEpisode) bundledPlayer.appendQueryParameter("startEpisode", "1");
+        if (resumeAt > 0 && resumeAt <= 9999999) bundledPlayer.appendQueryParameter("resumeAt", Long.toString(resumeAt));
         Uri playerPage = gogoanimePlayer ? anime.page : bundledPlayer.build();
         providerWeb.loadUrl(playerPage.toString());
     }
@@ -465,11 +473,22 @@ public final class MainActivity extends Activity {
         providerEpisodePort.setWebMessageCallback(new WebMessagePort.WebMessageCallback() {
             @Override
             public void onMessage(WebMessagePort port, WebMessage message) {
-                if (view != providerWeb || port != providerEpisodePort) return;
-                if ("completed".equals(message.getData()) && !providerEpisodeFinished) {
+                if (view != providerWeb || port != providerEpisodePort || message.getData() == null) return;
+                String status;
+                try {
+                    JSONObject update = new JSONObject(message.getData());
+                    status = update.optString("status");
+                    if (!"progress".equals(status) && !"completed".equals(status) && !"playing".equals(status)) return;
+                    readProviderPosition(update);
+                } catch (JSONException ignored) {
+                    return;
+                }
+                evaluate("window.ZukiBoxRemote && window.ZukiBoxRemote.providerProgress(" + providerPosition + ","
+                        + providerDuration + "," + JSONObject.quote(status) + "," + JSONObject.quote(providerRoute) + ")");
+                if ("completed".equals(status) && !providerEpisodeFinished) {
                     providerEpisodeFinished = true;
                     showNextEpisode(view);
-                } else if ("playing".equals(message.getData())) {
+                } else if ("playing".equals(status)) {
                     providerEpisodeFinished = false;
                     Button next = providerNextEpisode;
                     if (next != null && next.isEnabled()) {
@@ -481,6 +500,14 @@ public final class MainActivity extends Activity {
             }
         });
         view.postWebMessage(new WebMessage("zukibox-episode-events", new WebMessagePort[]{ports[1]}), origin);
+    }
+
+    private void readProviderPosition(JSONObject sample) {
+        double position = sample.optDouble("time");
+        double duration = sample.optDouble("duration");
+        if (!Double.isFinite(position) || !Double.isFinite(duration) || position < 0 || duration <= 0) return;
+        providerPosition = Math.min(position, duration);
+        providerDuration = duration;
     }
 
     private void showNextEpisode(WebView current) {
@@ -531,8 +558,13 @@ public final class MainActivity extends Activity {
             public void onReceiveValue(String result) {
                 if (current != providerWeb || next != providerNextEpisode) return;
                 String path = "";
+                long resumeAt = 0;
                 try {
-                    if (result != null) path = new JSONObject(result).optString("path");
+                    if (result != null) {
+                        JSONObject request = new JSONObject(result);
+                        path = request.optString("path");
+                        resumeAt = request.optLong("resumeAt");
+                    }
                 } catch (JSONException ignored) {
                     // The episode list no longer has a next entry.
                 }
@@ -544,7 +576,7 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 removeProviderPlayer();
-                showProviderPlayer(path, anime, true);
+                showProviderPlayer(path, anime, true, resumeAt);
             }
         });
     }
@@ -582,9 +614,8 @@ public final class MainActivity extends Activity {
                     JSONObject action = new JSONObject(result);
                     String name = action.optString("name");
                     if ("back".equals(name)) closeProviderPlayer(false);
-                    else if ("alternate".equals(name)) {
-                        closeProviderPlayer(true, action.optInt("position"), action.optInt("duration"));
-                    } else if (fullscreenView == null && "play".equals(name)) providerPointer.pressPlay(view);
+                    else if ("alternate".equals(name)) closeProviderPlayer(true);
+                    else if (fullscreenView == null && "play".equals(name)) providerPointer.pressPlay(view);
                 } catch (JSONException ignored) {
                     // No pending action in the bundled page.
                 }
@@ -593,11 +624,37 @@ public final class MainActivity extends Activity {
     }
 
     private void closeProviderPlayer(boolean useAlternate) {
-        closeProviderPlayer(useAlternate, 0, 0);
+        WebView closing = providerWeb;
+        if (closing == null) return;
+        if (!ready) {
+            finishProviderClose(useAlternate);
+            return;
+        }
+        Runnable dismiss = new Runnable() {
+            @Override
+            public void run() {
+                if (closing == providerWeb) finishProviderClose(useAlternate);
+            }
+        };
+        root.postDelayed(dismiss, 400);
+        closing.evaluateJavascript("window.ZukiBoxProviderPosition ? window.ZukiBoxProviderPosition() : null", new ValueCallback<String>() {
+            @Override
+            public void onReceiveValue(String result) {
+                root.removeCallbacks(dismiss);
+                if (closing != providerWeb) return;
+                try {
+                    if (result != null) readProviderPosition(new JSONObject(result));
+                } catch (JSONException ignored) {
+                    // Keep the last sample if the player never reported a position.
+                }
+                dismiss.run();
+            }
+        });
     }
 
-    private void closeProviderPlayer(boolean useAlternate, int position, int duration) {
-        if (providerWeb == null) return;
+    private void finishProviderClose(boolean useAlternate) {
+        double position = providerPosition;
+        double duration = providerDuration;
         removeProviderPlayer();
         web.setVisibility(View.VISIBLE);
         web.requestFocus();
@@ -615,6 +672,8 @@ public final class MainActivity extends Activity {
             providerEpisodePort = null;
         }
         providerEpisodeFinished = false;
+        providerPosition = providerDuration = 0;
+        providerRoute = null;
         removeNextEpisodeButton();
         closeFullscreenView();
         providerPointer.hide();
@@ -890,7 +949,7 @@ public final class MainActivity extends Activity {
         if (providerWeb != null) {
             providerWeb.onResume();
             if (!gogoanimePlayer) providerWeb.evaluateJavascript("window.ZukiBoxRemote && window.ZukiBoxRemote.resume()", null);
-        }
+        } else if (ready) evaluate("window.ZukiBoxRemote && window.ZukiBoxRemote.resumeCatalog()");
         hideSystemBars();
     }
 

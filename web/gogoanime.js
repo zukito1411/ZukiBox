@@ -11,6 +11,7 @@
     ['Science Fiction', 'sci-fi'], ['Sport', 'sports'], ['Thriller', 'thriller']
   ]);
   let index;
+  let indexRequest;
   let indexExpires = 0;
 
   function titleText(value) {
@@ -24,6 +25,7 @@
     return {
       id: 'gogoanime-' + key[1], gogoanime: slug, title: heading, kind: 'gogoanime', category: 'anime',
       provider: 'Gogoanime', format: movie ? 'Anime movie' : 'Anime',
+      mediaType: movie ? 'movie' : 'series',
       genres: genre ? ['Animation', genre] : ['Animation'],
       searchTitles: names.map(titleText).filter(Boolean),
       image: 'https://img.gogoanimes.org/poster-sm/w_200/h_267/' + slug + '.webp'
@@ -31,26 +33,36 @@
   }
 
   function loadIndex() {
-    if (index && indexExpires > Date.now()) return index;
-    indexExpires = Date.now() + 15 * 60 * 1000;
-    index = fetch(origin + 'index').then(response => {
+    if (index && indexExpires > Date.now()) return Promise.resolve(index);
+    if (indexRequest) return indexRequest;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    indexRequest = fetch(origin + 'index', {signal: controller.signal}).then(response => {
       if (!response.ok) throw new Error('Gogoanime is unavailable.');
       return response.json();
     }).then(data => {
       if (!Array.isArray(data)) throw new Error('Gogoanime returned an invalid catalog.');
-      return data.map(row => row && Number.isInteger(row.i) && row.i > 0 && Number.isInteger(row.e) && row.e > 0 &&
+      const items = data.map(row => row && Number.isInteger(row.i) && row.i > 0 && Number.isInteger(row.e) && row.e > 0 &&
         typeof row.s === 'string' && row.s.endsWith('-' + row.i) ?
         title(row.s, row.n, row.m === 1, [row.j].concat(Array.isArray(row.an) ? row.an.slice(0, 12) : [])) : null).filter(Boolean);
+      if (!items.length) throw new Error('Gogoanime returned an empty catalog.');
+      index = items;
+      indexExpires = Date.now() + 15 * 60 * 1000;
+      return items;
     }).catch(error => {
-      index = null;
-      throw error;
+      if (!index) throw error;
+      indexExpires = Date.now() + 30000;
+      return index;
+    }).finally(() => {
+      clearTimeout(timer);
+      indexRequest = null;
     });
-    return index;
+    return indexRequest;
   }
 
   function matching(items, query) {
     if (!query) return items;
-    return items.map(item => ({item, score: catalog.match(item, query)})).filter(entry => entry.score >= 60)
+    return items.map(item => ({item, score: catalog.match(item, query)})).filter(entry => entry.score)
       .sort((a, b) => b.score - a.score).map(entry => entry.item);
   }
 
@@ -86,6 +98,7 @@
       const poster = link.querySelector('img[alt]');
       return path && poster && title(path[1], poster.getAttribute('alt'), /\bMovie\b/.test(link.textContent), [], genre);
     }).filter(Boolean);
+    if (!items.length && page === 1) throw new Error('Gogoanime returned an empty listing.');
     const next = list.querySelector('a[href="/' + section + '/page/' + (page + 1) + '/"]');
     return pageOf(items, page, Boolean(next));
   }
@@ -105,7 +118,9 @@
     const response = await fetch(origin + 'episodes/' + item.gogoanime, {signal});
     if (!response.ok) throw new Error('Gogoanime episodes are unavailable right now.');
     const page = parsePage(await response.text());
-    const numbers = Array.from(page.querySelectorAll('#w-episodes button[data-n]'), button => button.dataset.n)
+    const list = page.querySelector('#w-episodes');
+    if (!list) throw new Error('Gogoanime episodes are unavailable right now.');
+    const numbers = Array.from(list.querySelectorAll('button[data-n]:not(:disabled)'), button => button.dataset.n)
       .filter(number => episodePattern.test(number));
     const episodes = Array.from(new Set(numbers)).sort((a, b) => Number(a) - Number(b)).map(number => ({number}));
     const audio = ['sub', 'dub'].filter(track => page.querySelector('.w-lang[data-lang="' + track + '"]'));
@@ -113,7 +128,8 @@
   }
 
   function watchEpisode(item, episode, audio) {
-    return {...item, id: item.id.split('-episode-')[0] + '-episode-' + episode.number, episodeInfo: episode, gogoAudio: audio};
+    return {...item, id: item.id.split('-episode-')[0] + '-episode-' + episode.number,
+      format: 'Episode ' + episode.number, episodeInfo: episode, gogoAudio: audio};
   }
 
   function playerPath(item) {

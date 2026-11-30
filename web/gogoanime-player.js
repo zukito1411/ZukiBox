@@ -29,6 +29,7 @@
     const time = update.event === 'time' ? update.time : update.currentTime;
     const duration = update.duration;
     if (!Number.isFinite(time) || !Number.isFinite(duration) || duration <= 0 || time < 0) return;
+    window.ZukiBoxTrackProgress(time, duration);
     if (time >= duration) window.ZukiBoxEpisodeEnded(true);
     else if (time < duration - 2) window.ZukiBoxEpisodeEnded(false);
   });

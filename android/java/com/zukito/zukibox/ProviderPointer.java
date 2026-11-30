@@ -33,7 +33,8 @@ final class ProviderPointer extends View {
 
     void handleKey(View target, String key, boolean repeat) {
         if (!available(target)) return;
-        float step = (repeat ? 28 : 8) * density;
+        float step = Math.max(8 * density, .025f * Math.min(target.getWidth(), target.getHeight()));
+        if (repeat) step *= 2.5f;
         switch (key) {
             case "ArrowLeft": x = bounded(x - step / target.getWidth()); break;
             case "ArrowRight": x = bounded(x + step / target.getWidth()); break;

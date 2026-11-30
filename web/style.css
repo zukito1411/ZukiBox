@@ -106,6 +106,7 @@ a { color: inherit; }
 .addon-entry h3, .addon-entry p { margin: 0; }
 .addon-entry p { color: var(--muted); margin-top: .18rem; overflow-wrap: anywhere; }
 .episode-list .action { justify-content: start; }
+.episode-state { font-size: .78em; opacity: .8; }
 .gogo-episodes { max-width: 58rem; }
 .gogo-episodes .episode-list { grid-template-columns: repeat(auto-fill, minmax(7.25rem, 1fr)); max-width: none; }
 .gogo-episodes .episode-list .action { justify-content: center; }

@@ -192,8 +192,10 @@
           /\.(?:html?|php|torrent|zip|rar|mkv|avi|mpd)$/i.test(url.pathname) || /\.mkv$/i.test(filename)) ||
           /\b(?:you must sign in|sign in to continue|go premium|upgrade to premium|configure this add-on|no streams found)\b/i.test(text)) return items;
       if (items.some(item => item.url === url.href)) return items;
+      const audioLanguages = values(stream.audioLanguages).concat(stream.audioLanguage || [])
+        .filter(language => typeof language === 'string' && language.trim().length > 0 && language.length <= 30).slice(0, 5);
       items.push({url: url.href, label: describe(stream.title || stream.name || stream.description, 80),
-        native, details: hdhub ? describe(text, 250) : '', filename: describe(filename, 250),
+        audioLanguages, native, details: hdhub ? describe(text, 250) : '', filename: describe(filename, 250),
         priority: /\.(?:m3u8|mp4|webm)$/i.test(url.pathname) ? 1 : 0,
         subtitles: values(stream.subtitles).slice(0, 30).filter(item => item && typeof item.url === 'string').map(item =>
           ({url: item.url, lang: item.lang || item.language, label: item.label,
