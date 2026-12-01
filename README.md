@@ -52,6 +52,8 @@ Movies, Anime, Cartoons, and Series have genre filters under the search field an
 
 Every push to `main` queues one release containing both signed APKs. Both APKs use the workflow run number as the version code, and the workflow verifies their signatures against the certificate from previous releases.
 
+After publishing, the workflow keeps the five most recently published APK releases. Older release pages and APK downloads are deleted.
+
 | Build | APK | Android package | Orientation |
 | --- | --- | --- | --- |
 | Android TV and Google TV | `Zukibox-TV-{version}.apk` | com.zukito.zukibox | Landscape |

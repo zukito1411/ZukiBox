@@ -62,3 +62,8 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: bash scripts/publish-android.sh
+
+      - name: Keep the five newest published APK releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/prune-android-releases.sh
