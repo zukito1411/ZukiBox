@@ -45,9 +45,9 @@ public final class MainActivity extends Activity {
     private static final String ASSET_HOST = "appassets.androidplatform.net";
     private static final String HOME = "https://" + ASSET_HOST + "/index.html";
     private static final String PLAYER_HOST = "player.zukibox.invalid";
-    private static final String PROVIDER_HOST = "vidsrc.sh";
+    private static final String VIDSRC_HOST = "vidsrc.sh";
     private static final Pattern PLAYER_ROUTE =
-            Pattern.compile("/player/(movie/tt[0-9]{7,12}|tv/tt[0-9]{7,12}/[1-9][0-9]{0,4}/[1-9][0-9]{0,4})");
+            Pattern.compile("/player/(?:(vidfast|bingeapi)/)?(movie/tt[0-9]{7,12}|tv/tt[0-9]{7,12}/[1-9][0-9]{0,4}/[1-9][0-9]{0,4})");
 
     private FrameLayout root;
     private WebView web;
@@ -283,7 +283,12 @@ public final class MainActivity extends Activity {
     @SuppressLint("SetJavaScriptEnabled")
     private void showProviderPlayer(String path, Gogoanime.Playback anime, boolean startEpisode, long resumeAt) {
         if (providerWeb != null || nativePlayer != null || fullscreenView != null) return;
-        String videoPath = path.substring("/player".length());
+        java.util.regex.Matcher route = PLAYER_ROUTE.matcher(path);
+        if (anime == null && !route.matches()) return;
+        String source = anime == null && route.group(1) != null ? route.group(1) : "vidsrc";
+        String videoPath = anime == null ? "/" + route.group(2) : "";
+        String sourceHost = "vidfast".equals(source) ? "vidfast.vc" : "bingeapi".equals(source) ? "bingeapi.st" : VIDSRC_HOST;
+        String embedPath = "vidfast".equals(source) ? videoPath : "/embed" + videoPath;
         providerRoute = path;
         gogoanimePlayer = anime != null;
         providerWeb = new WebView(this);
@@ -338,6 +343,7 @@ public final class MainActivity extends Activity {
                 switch (path) {
                     case "/provider-player.html": return request.isForMainFrame() ? openAsset(uri) : missingAsset();
                     case "/provider-episode-events.js":
+                    case "/embed-sources.js":
                     case "/provider-player.js":
                     case "/player-controls.js":
                     case "/style.css": return openAsset(uri);
@@ -366,7 +372,7 @@ public final class MainActivity extends Activity {
 
             private void reportEmbedFailure(WebView view, WebResourceRequest request, boolean transientFailure, int status) {
                 Uri url = request.getUrl();
-                if (view == providerWeb && isProviderRequest(request) && ("/embed" + videoPath).equals(url.getEncodedPath())) {
+                if (view == providerWeb && isProviderRequest(request, sourceHost) && embedPath.equals(url.getEncodedPath())) {
                     view.evaluateJavascript("window.ZukiBoxRemote && window.ZukiBoxRemote.embedFailed("
                             + JSONObject.quote(url.toString()) + "," + transientFailure + "," + status + ")", null);
                 }
@@ -394,7 +400,7 @@ public final class MainActivity extends Activity {
         if (!gogoanimePlayer) providerWeb.requestFocus();
         updatePlaybackOrientation();
         Uri.Builder bundledPlayer = new Uri.Builder().scheme("https").authority(PLAYER_HOST)
-                .path("/provider-player.html").appendQueryParameter("video", videoPath);
+                .path("/provider-player.html").appendQueryParameter("video", videoPath).appendQueryParameter("source", source);
         if (startEpisode) bundledPlayer.appendQueryParameter("startEpisode", "1");
         if (resumeAt > 0 && resumeAt <= 9999999) bundledPlayer.appendQueryParameter("resumeAt", Long.toString(resumeAt));
         Uri playerPage = gogoanimePlayer ? anime.page : bundledPlayer.build();
@@ -569,7 +575,7 @@ public final class MainActivity extends Activity {
                     // The episode list no longer has a next entry.
                 }
                 Gogoanime.Playback anime = gogoanimePlayer ? Gogoanime.playback(path) : null;
-                if (anime == null && (gogoanimePlayer || !path.startsWith("/player/tv/") || !PLAYER_ROUTE.matcher(path).matches())) {
+                if (anime == null && (gogoanimePlayer || !PLAYER_ROUTE.matcher(path).matches() || !path.contains("/tv/"))) {
                     removeNextEpisodeButton();
                     (fullscreenView == null ? providerWeb : fullscreenView).requestFocus();
                     Toast.makeText(MainActivity.this, "The next episode is unavailable.", Toast.LENGTH_SHORT).show();
@@ -586,15 +592,15 @@ public final class MainActivity extends Activity {
         providerNextEpisode = null;
     }
 
-    private static boolean isProviderRequest(WebResourceRequest request) {
+    private static boolean isProviderRequest(WebResourceRequest request, String host) {
         Uri uri = request.getUrl();
         return !request.isForMainFrame() && "GET".equals(request.getMethod()) && "https".equals(uri.getScheme())
-                && PROVIDER_HOST.equals(uri.getHost()) && uri.getUserInfo() == null
+                && host.equals(uri.getHost()) && uri.getUserInfo() == null
                 && (uri.getPort() == -1 || uri.getPort() == 443);
     }
 
     private boolean handleEmbedRejection(WebView view, WebResourceRequest request) {
-        if (!isProviderRequest(request) || !"/sandbox.php".equals(request.getUrl().getEncodedPath())) return false;
+        if (!isProviderRequest(request, VIDSRC_HOST) || !"/sandbox.php".equals(request.getUrl().getEncodedPath())) return false;
         view.post(new Runnable() {
             @Override
             public void run() {

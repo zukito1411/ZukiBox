@@ -5,6 +5,7 @@
   const addons = window.ZukiBoxAddons;
   const playback = window.ZukiBoxPlayback;
   const vidsrc = window.ZukiBoxVidSrc;
+  const embeds = window.ZukiBoxEmbedSources;
   const gogoanime = window.ZukiBoxGogoanime;
   const tv = window.ZukiBoxTV;
   const liveTracks = window.ZukiBoxLiveTracks;
@@ -169,11 +170,11 @@
   function resumable(item) {
     const record = data.progress[item.id];
     return record && !record.completed && record.duration > 0 && record.time > 5 &&
-      (item.gogoanime || item.vidsrc ? record.time < record.duration : record.time / record.duration < .96);
+      (item.gogoanime || embeds.source(item) ? record.time < record.duration : record.time / record.duration < .96);
   }
   function playButton(item) {
     const playIcon = '<span class="play-icon" aria-hidden="true"></span>';
-    if (item.kind === 'collection' || (!item.episodeInfo && (item.gogoanime || item.vidsrc && item.vidsrc.type === 'tv'))) {
+    if (item.kind === 'collection' || (!item.episodeInfo && (item.gogoanime || embeds.source(item)?.type === 'tv'))) {
       return action('Episodes', 'episodes', ' primary', item);
     }
     return action(playIcon + (item.kind === 'live' ? 'Watch live' : resumable(item) ? (item.gogoanime ? 'Continue episode' : 'Resume') : 'Watch now'),
@@ -258,8 +259,13 @@
       featured.rankings = await addons.popular(signal);
       updateFeatured();
       if (androidClient && featured.rankings.length) {
-        featured.indexed = await vidsrc.match(featured.rankings, signal);
-        if (!signal || !signal.aborted) updateFeatured();
+        featured.indexed = addons.embedChoices(featured.rankings, signal);
+        updateFeatured();
+        const players = await addons.indexedPlayers(featured.rankings, signal);
+        if (!signal || !signal.aborted) {
+          featured.indexed = players;
+          updateFeatured();
+        }
       }
     }, 10000).catch(() => {});
   }
@@ -676,12 +682,14 @@
     if (item.kind === 'collection') return 4;
     if (item.streams && item.streams.length && item.streams.every(stream => stream.native)) return 2.5;
     if (item.direct || item.kind === 'archive' || item.kind === 'blender') return 3;
+    if (item.embed) return 2;
     return 1;
   }
 
   function listingType(item) {
     if (item.kind === 'live' || item.kind === 'external' && item.id.startsWith('live-')) return 'live';
-    if (item.vidsrc) return item.vidsrc.type === 'tv' ? 'series' : 'movie';
+    const source = embeds.source(item);
+    if (source) return source.type === 'tv' ? 'series' : 'movie';
     if (item.addon) return item.addon.type === 'anime' ? 'series' : item.addon.type;
     if (item.mediaType) return item.mediaType;
     if (item.kind === 'collection' || item.category === 'shows' || item.episodeInfo || item.gogoanime && item.format !== 'Anime movie') return 'series';
@@ -738,7 +746,7 @@
       }
       const source = item.addon ? item.addon.url : live ? item.direct || item.id : item.provider || item.id;
       const current = group.sources.get(source);
-      const moreMetadata = item.vidsrc && (!current || !current.country && item.country || !current.genre && item.genre);
+      const moreMetadata = embeds.source(item) && (!current || !current.country && item.country || !current.genre && item.genre);
       if (!current || sourceRank(item) > sourceRank(current) || moreMetadata) group.sources.set(source, item);
     });
     return groups.map(group => {
@@ -1079,14 +1087,39 @@
   }
   function showDetail(item) {
     const saved = data.saved.some(existing => existing.id === item.id);
-    const alternates = (item.alternates || []).filter(source => !source.addon || installedAddon(source));
     const imdbId = playback.externalImdb(item);
-    const otherSources = alternates.map(source => {
-      indexed.set(source.id, imdbId ? {...source, imdbId} : source);
-      const episodes = source.kind === 'collection' || source.gogoanime || source.addon && source.episodeInfo ||
-        source.vidsrc && source.vidsrc.type === 'tv';
-      return action(esc(source.provider) + (episodes ? ' episodes' : ''), episodes ? 'episodes' : 'play', '', source);
-    }).join('');
+    const type = listingType(item);
+    const seen = new Set();
+    const related = [item, ...(item.alternates || [])];
+    function sourceButtons(items) {
+      return items.filter(Boolean).map(source => {
+        const key = source.addon?.url || source.provider || source.id;
+        if (seen.has(key) || source.addon && !installedAddon(source)) return '';
+        const embed = embeds.source(source);
+        if (embed && !androidClient) return '';
+        let option = source;
+        if (item.episodeInfo && source !== item && embed?.type === 'tv' && !source.episodeInfo) {
+          option = source.vidsrc ? vidsrc.episodeItem(source, {...item.episodeInfo,
+            id: embed.id + ':' + item.episodeInfo.season + ':' + item.episodeInfo.number}) :
+            embeds.episodeItem(source, item.episodeInfo);
+        }
+        if (item.episodeInfo && source !== item && (!option.episodeInfo ||
+            Number(option.episodeInfo.season) !== Number(item.episodeInfo.season) ||
+            Number(option.episodeInfo.number) !== Number(item.episodeInfo.number))) return '';
+        seen.add(key);
+        if (option !== item) indexed.set(option.id, {...option, imdbId: imdbId || option.imdbId,
+          alternates: related.filter(entry => entry.id !== option.id && entry.id !== source.id)
+            .map(entry => ({...entry, alternates: undefined}))});
+        const episodes = option.kind === 'collection' || !option.episodeInfo && (option.gogoanime || embed?.type === 'tv') ||
+          option !== item && !item.episodeInfo && option.addon && option.episodeInfo;
+        const label = (option.embed && !episodes ? 'Try ' : '') + option.provider + (episodes ? ' episodes' : '');
+        return action(esc(label), episodes ? 'episodes' : 'play',
+          source === item ? ' primary' : '', option);
+      }).join('');
+    }
+    const canCheck = imdbId && ['movie', 'series'].includes(type);
+    const sourceOptions = sourceButtons([item, ...(item.alternates || []),
+      ...(androidClient ? embeds.choices(item, type, imdbId) : [])]);
     overlay.innerHTML = '<section class="dialog detail" role="dialog" aria-modal="true" aria-labelledby="dialog-title">' +
       art(item, true) + '<div class="detail-copy"><div class="dialog-head">' +
       '<div><p class="kicker">' + esc(catalog.sectionNames[item.category]) + '</p><h2 id="dialog-title">' + esc(item.title) + '</h2></div>' + closeButton() + '</div>' +
@@ -1094,11 +1127,27 @@
       '<p class="source-label">' + esc(['Source', item.provider, ...trackSummary(item)].filter(Boolean).join(' · ')) +
       (item.credit ? ' · ' + (https(item.license) ? link(esc(item.credit), item.license, 'license') : esc(item.credit)) : '') + '</p>' +
       (resumable(item) ? '<p class="status">Last watched at ' + esc(playerControls.time(resumePoint(item))) + '</p>' : '') +
-      '<div class="actions">' + playButton(item) + action(saved ? 'Remove from My List' : 'Add to My List', 'save', '', item) +
+      '<p class="source-label" id="player-source-heading">Player sources</p>' +
+      '<div class="actions" id="title-sources" role="group" aria-labelledby="player-source-heading">' + sourceOptions + '</div>' +
+      (canCheck ? '<p class="status" id="title-source-status" role="status">Checking add-ons for this title…</p>' : '') +
+      '<div class="actions">' + action(saved ? 'Remove from My List' : 'Add to My List', 'save', '', item) +
       (item.addon && item.episodeInfo && installedAddon(item) ? action('More episodes', 'episodes', '', item) : '') +
-      '</div>' + (otherSources ? '<div class="actions" aria-label="Other sources">' + otherSources + '</div>' : '') + '</div></section>';
+      '</div></div></section>';
     wireImages(overlay);
-    focus(overlay.querySelector('.actions .primary'), false);
+    const group = document.getElementById('title-sources');
+    focus(group.querySelector('.primary') || group.querySelector('button') || overlay.querySelector('[data-action="close"]'), false);
+    if (canCheck) {
+      const status = document.getElementById('title-source-status');
+      builtInAddons.catch(() => []).then(() => group.isConnected ?
+        addons.limited(signal => addons.matchingSources(enabledAddons().filter(addon => !seen.has(addon.url)),
+          item, type, imdbId, signal, choice => {
+            if (group.isConnected && !signal?.aborted) group.insertAdjacentHTML('beforeend', sourceButtons([choice]));
+          }), 11000) : []).catch(() => []).then(() => {
+        if (!group.isConnected) return;
+        status.textContent = '';
+        status.hidden = true;
+      });
+    }
   }
   function showHelp() {
     overlay.innerHTML = '<section class="dialog help" role="dialog" aria-modal="true" aria-labelledby="dialog-title"><div class="dialog-head">' +
@@ -1112,7 +1161,7 @@
 
   function showEpisodes(item) {
     const builtIn = item.kind === 'collection' && Array.isArray(item.episodes);
-    const indexedSource = androidClient && item.vidsrc;
+    const indexedSource = androidClient && embeds.source(item);
     const gogo = androidClient && item.gogoanime;
     const provider = installedAddon(item);
     if (!provider && !builtIn && !indexedSource && !gogo) return;
@@ -1166,6 +1215,7 @@
         status.textContent = builtIn || gogo ? 'Loading episode…' : 'Checking free streams…';
         const playback = gogo ? Promise.resolve(gogoanime.watchEpisode(item, episode, selection.audio)) :
           builtIn ? Promise.resolve(collectionVideo(item, Number(button.dataset.episode))) :
+          item.embed ? Promise.resolve(embeds.episodeItem(item, episode)) :
           indexedSource ? vidsrc.watchEpisode(item, episode) : addons.watchEpisode(provider, item, episode);
         playback.then(video => {
           if (!list.isConnected) return;
@@ -1233,17 +1283,19 @@
   }
 
   function providerPath(item) {
-    return androidClient && (item.gogoanime ? gogoanime.playerPath(item) : vidsrc.playerPath(item));
+    return androidClient && (item.gogoanime ? gogoanime.playerPath(item) : embeds.playerPath(item));
   }
 
   function providerSeries(item) {
     if (!item.episodeInfo) return '';
     if (item.gogoanime) return 'gogoanime:' + item.gogoanime;
-    return item.vidsrc && item.vidsrc.type === 'tv' ? 'vidsrc:' + item.vidsrc.id : '';
+    const entry = embeds.source(item);
+    return entry?.type === 'tv' ? entry.provider + ':' + entry.id : '';
   }
 
   function providerEpisodeItem(item, episode) {
-    return item.gogoanime ? gogoanime.watchEpisode(item, episode, item.gogoAudio) : vidsrc.episodeItem(item, episode);
+    if (item.gogoanime) return gogoanime.watchEpisode(item, episode, item.gogoAudio);
+    return item.embed ? embeds.episodeItem(item, episode) : vidsrc.episodeItem(item, episode);
   }
 
   function continueWatching() {
@@ -1253,7 +1305,7 @@
     const items = [];
     for (const record of records) {
       const item = record.item;
-      if (item.addon && !installedAddon(item) || !androidClient && (item.gogoanime || item.vidsrc)) continue;
+      if (item.addon && !installedAddon(item) || !androidClient && (item.gogoanime || embeds.source(item))) continue;
       const key = providerSeries(item);
       if (key && series.has(key)) continue;
       if (key && (record.completed || resumable(item))) series.add(key);
@@ -1265,8 +1317,12 @@
   }
 
   function playItem(item, episodes, episodeFocus) {
-    if (!item.vidsrc && !item.gogoanime) { openModal('player', item); return; }
-    if (androidClient && item.gogoanime && !item.episodeInfo) { openModal('episodes', item); return; }
+    const embed = embeds.source(item);
+    if (!embed && !item.gogoanime) { openModal('player', item); return; }
+    if (androidClient && !item.episodeInfo && (item.gogoanime || embed?.type === 'tv')) {
+      openModal('episodes', item);
+      return;
+    }
     const path = providerPath(item);
     if (path) {
       const selection = {item, path, episodes: episodes || (item.episodeInfo ? null : []), episodeFocus, focus: focusAnchor(), completed: false};
@@ -1284,7 +1340,7 @@
           }
         }).catch(() => { selection.episodes = []; });
       }
-      const resumeAt = item.vidsrc && Math.floor(resumePoint(item));
+      const resumeAt = embed && Math.floor(resumePoint(item));
       location.assign(path + (resumeAt > 0 && resumeAt <= 9999999 ? '?resumeAt=' + resumeAt : ''));
     }
   }
@@ -1338,6 +1394,7 @@
       '<div class="actions player-tools">' + action('Play', 'toggle-play', ' primary') +
       (item.kind === 'live' ? '' : action('−10 sec', 'rewind') + action('+10 sec', 'forward')) +
       action('Full screen', 'fullscreen') + (nextEpisode ? action('Next episode', 'next-episode', '', item) : '') +
+      (playback.externalImdb(item) && ['movie', 'series'].includes(listingType(item)) ? action('Other sources', 'detail', '', item) : '') +
       (item.kind === 'live' ?
         '<button class="action" data-action="audio" aria-expanded="false" aria-controls="live-track-choices" hidden>Audio</button>' +
         '<button class="action" data-action="captions" aria-expanded="false" aria-controls="live-track-choices" hidden>Captions</button>' :
@@ -2451,7 +2508,7 @@
       selection.completed = false;
       indexed.set(item.id, item);
       if (selection.episodeFocus) selection.focus = selection.episodeFocus(episode) || selection.focus;
-      return {path, resumeAt: item.vidsrc ? Math.floor(resumePoint(item)) : 0};
+      return {path, resumeAt: embeds.source(item) ? Math.floor(resumePoint(item)) : 0};
     },
     providerProgress,
     providerClosed(useAlternate, position, duration) {
@@ -2461,7 +2518,9 @@
       const episode = selection?.episodeFocus?.(selection.item.episodeInfo);
       restoreFocus(episode || selection?.focus || lastFocus, true);
       if (useAlternate && selection) {
-        openModal('player', selection.item);
+        openModal('detail', selection.item);
+        const options = document.getElementById('title-sources');
+        focus(options.querySelector('button:not(.primary)') || options.querySelector('button'), false);
       } else if (state.tab === 'home' && !state.modal) render();
       else if (state.modal) state.refreshOnClose = true;
       if (useAlternate && !selection) reportPlaybackView();
@@ -2537,7 +2596,7 @@
       case 'home': go('home'); break;
       case 'detail': if (item) openModal('detail', item); break;
       case 'play': if (item) playItem(item); break;
-      case 'episodes': if (item && (item.kind === 'collection' || androidClient && (item.vidsrc || item.gogoanime) || installedAddon(item))) openModal('episodes', item); break;
+      case 'episodes': if (item && (item.kind === 'collection' || androidClient && (embeds.source(item) || item.gogoanime) || installedAddon(item))) openModal('episodes', item); break;
       case 'next-episode': advanceEpisode(state.player, button); break;
       case 'save': if (item) toggleSave(item); break;
       case 'close': closeModal(false); break;

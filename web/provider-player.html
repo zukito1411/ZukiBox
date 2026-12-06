@@ -3,12 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src https://vidsrc.sh; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src https://vidsrc.sh https://vidfast.vc https://bingeapi.st; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <title>ZukiBox player</title>
   <link rel="stylesheet" href="style.css">
   <script defer src="player-controls.js"></script>
   <script defer src="provider-episode-events.js"></script>
+  <script defer src="embed-sources.js"></script>
   <script defer src="provider-player.js"></script>
 </head>
 <body class="provider-page">
@@ -16,7 +17,7 @@
     <section class="player-shell" id="stage" tabindex="-1" aria-label="ZukiBox player">
       <div class="player-frame">
         <!-- The provider expects its standard embed. MainActivity isolates this player in a separate WebView. -->
-        <iframe id="source" title="VidSrc player" tabindex="-1" allow="autoplay; fullscreen" allowfullscreen></iframe>
+        <iframe id="source" title="Video player" tabindex="-1" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowfullscreen></iframe>
       </div>
       <div class="dialog-head" data-player-chrome>
         <button class="action close" id="back">Back to ZukiBox</button>
@@ -33,7 +34,7 @@
           <button class="action primary" id="play" hidden>Play</button>
           <button class="action" id="rewind" hidden>−10 sec</button>
           <button class="action" id="forward" hidden>+10 sec</button>
-          <button class="action" id="source-controls" aria-label="VidSrc controls for captions, quality, and speed" disabled>VidSrc controls</button>
+          <button class="action" id="source-controls" aria-label="Player controls for captions, quality, and speed" disabled>Player controls</button>
           <button class="action" id="alternate">Other sources</button>
         </div>
       </div>

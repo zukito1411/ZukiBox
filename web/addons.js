@@ -3,6 +3,7 @@
 
   const catalog = window.ZukiBoxCatalog;
   const vidsrc = window.ZukiBoxVidSrc;
+  const embeds = window.ZukiBoxEmbedSources;
   const cinema = 'https://v3-cinemeta.strem.io';
   const imdbTypes = ['movie', 'series'];
   const movieBoxHome = 'https://h5-api.aoneroom.com/wefeed-h5api-bff/home?host=moviebox.ph';
@@ -425,7 +426,7 @@
     const rankings = Array.from({length: Math.max(0, ...batches.map(batch => batch.length))}, (_, index) =>
       batches.map(batch => batch[index]).filter(Boolean)).flat();
     const checks = providers.slice(0, 4).map(addon => resolved(addon, rankings, signal, 8, null, new Set()));
-    if (indexAvailable && rankings.length) checks.push(vidsrc.match(rankings, signal));
+    if (indexAvailable && rankings.length) checks.push(indexedPlayers(rankings, signal));
     const streams = await Promise.all(checks.map(check => check.catch(() => [])));
     return {rankings, items: streams.flat(), cursor: next, more: types.some(type => next[type] !== null),
       partial: responses.some(result => result.status === 'rejected')};
@@ -436,6 +437,17 @@
       .then(data => asTitle(data && data.meta, type)).catch(() => null);
   }
 
+  function embedChoices(entries, signal) {
+    return signal && signal.aborted ? [] : entries.flatMap(entry => embeds.choices(entry, entry.type, entry.key));
+  }
+
+  function indexedPlayers(entries, signal, publish) {
+    const choices = embedChoices(entries, signal);
+    if (publish && choices.length) publish(choices);
+    return limited(() => vidsrc.match(entries, signal), 6500).catch(() => []).then(items =>
+      signal && signal.aborted ? [] : items.concat(choices));
+  }
+
   function findIndexed(query, signal, metadata, onPage) {
     const topic = catalog.searchTopic(query);
     const publish = items => {
@@ -444,10 +456,10 @@
     };
     const sections = query ? [topic] : [null, catalog.searchTopic('anime'), catalog.searchTopic('cartoons'), catalog.searchTopic('K-drama')];
     const feeds = sections.map(section => metadata.then(listings => Promise.all(listings.map(addon =>
-      catalogEntries(addon, query, signal, section).then(entries => vidsrc.match(entries, signal)).then(publish)))));
+      catalogEntries(addon, query, signal, section).then(entries => indexedPlayers(entries, signal, publish)).then(publish)))));
     if (query && !topic) {
-      feeds.push(searchMetadata(imdbTypes, query, signal).then(entries => vidsrc.match(entries, signal)).then(publish).then(items => {
-        const sorted = items.sort((a, b) => catalog.match(b, query) - catalog.match(a, query));
+      feeds.push(searchMetadata(imdbTypes, query, signal).then(entries => indexedPlayers(entries, signal, publish)).then(publish).then(items => {
+        const sorted = items.filter(item => item.vidsrc).sort((a, b) => catalog.match(b, query) - catalog.match(a, query));
         return Promise.all(sorted.map((item, index) => {
           if (index >= 12 || signal && signal.aborted) return item;
           const type = item.vidsrc.type === 'tv' ? 'series' : 'movie';
@@ -466,8 +478,27 @@
   }
 
   function indexedEpisodes(item) {
-    return vidsrc.episodes(item, limited(signal => referenceTitle('series', item.vidsrc.id, signal), 6000)
-      .then(entry => entry ? entry.videos.map(episode).filter(Boolean) : []).catch(() => []));
+    const source = embeds.source(item);
+    if (!source || source.type !== 'tv') return Promise.resolve([]);
+    const metadata = limited(signal => referenceTitle('series', source.id, signal), 6000)
+      .then(entry => entry ? entry.videos.map(episode).filter(picked => picked && picked.season > 0 && picked.number > 0)
+        .sort((a, b) => a.season - b.season || a.number - b.number) : []).catch(() => []);
+    return item.vidsrc ? vidsrc.episodes(item, metadata) : metadata;
+  }
+
+  function matchingSources(available, item, type, id, signal, publish) {
+    const entry = {...item, key: id, type};
+    const selected = item.episodeInfo;
+    const usable = available.filter(addon => supports(addon, 'stream', type, id));
+    return Promise.all(usable.map(async addon => {
+      let found;
+      if (selected) {
+        const picked = {...selected, id: id + ':' + selected.season + ':' + selected.number};
+        const streams = await stream(addon, type, picked.id, signal);
+        if (streams.length) found = watchItem(addon, entry, picked, streams);
+      } else found = await resolveEntry(addon, entry, signal).catch(() => null);
+      if (found && !signal?.aborted) publish(found);
+    }));
   }
   function movieBoxListings() {
     if (movieBoxCatalog && movieBoxExpires > Date.now()) return movieBoxCatalog;
@@ -527,7 +558,7 @@
           const entry = Object.assign({}, match, item, {image: match.image || item.image, genre: item.genre.join(' · ')});
           const checks = providers.filter(addon => supports(addon, 'stream', entry.type, entry.key))
             .map(addon => resolveEntry(addon, entry, signal).catch(() => null).then(ready => ready ? [ready] : []));
-          if (indexedPlayback) checks.push(vidsrc.match([entry], signal));
+          if (indexedPlayback) checks.push(indexedPlayers([entry], signal, publish));
           return Promise.all(checks.map(check => check.then(ready => {
             if (publish && ready.length && !(signal && signal.aborted)) publish(ready);
             return ready;
@@ -600,5 +631,5 @@
     return getJson(endpoint(addon, 'subtitles', ...chosen), signal).then(data => values(data && data.subtitles)).catch(() => []);
   }
   window.ZukiBoxAddons = {install, loadBuiltIns, loadSupplemental, hdhub, offers, find, findMovieBox, findIndexed, indexedEpisodes, popular, browsePage,
-    episodes, watchEpisode, refreshStreams, subtitles, limited};
+    episodes, watchEpisode, refreshStreams, subtitles, limited, embedChoices, indexedPlayers, matchingSources};
 })();

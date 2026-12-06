@@ -1,10 +1,14 @@
 (function () {
   'use strict';
 
-  const origin = 'https://vidsrc.sh';
+  const embeds = window.ZukiBoxEmbedSources;
   const params = new URLSearchParams(location.search);
+  const sourceKey = params.get('source') || 'vidsrc';
+  const provider = embeds.provider(sourceKey);
+  const origin = provider?.origin;
+  const name = provider?.name || 'This source';
   const route = params.get('video') || '';
-  const video = /^\/(movie\/(tt\d{7,12})|tv\/(tt\d{7,12})\/(\d{1,5})\/(\d{1,5}))$/.exec(route);
+  const video = provider && embeds.routePattern.exec(route);
   const get = id => document.getElementById(id);
   const stage = get('stage');
   let frame = get('source');
@@ -38,9 +42,17 @@
   let blocked = false;
   let pendingAction;
   const controls = mount(stage, source, () => playing && !usingSourceControls && !scrubbing);
+  frame.title = name + ' player';
+  source.textContent = name + ' controls';
 
   function send(action) {
-    if (video && frame.contentWindow) frame.contentWindow.postMessage({player: true, action}, origin);
+    if (!video || !frame.contentWindow) return;
+    const seekCommand = /^seek(\d+)$/.exec(action);
+    const command = seekCommand ? 'seek' : action;
+    const seconds = seekCommand ? Number(seekCommand[1]) : undefined;
+    const message = sourceKey === 'vidsrc' ? {player: true, action} : sourceKey === 'vidfast' ?
+      {command, time: seconds} : {source: 'bingeapi_player_command', command, value: seconds};
+    frame.contentWindow.postMessage(message, origin);
   }
 
   function syncTimeline() {
@@ -115,7 +127,7 @@
     play.hidden = true;
     source.disabled = true;
     notice.textContent = '';
-    reconnectStatus.textContent = navigator.onLine === false ? 'You’re offline. Waiting to reconnect…' : 'Reconnecting to VidSrc…';
+    reconnectStatus.textContent = navigator.onLine === false ? 'You’re offline. Waiting to reconnect…' : 'Reconnecting to ' + name + '…';
     showControls();
     scheduleReload();
   }
@@ -139,7 +151,7 @@
         return;
       }
       stallAttempts++;
-      reconnectStatus.textContent = 'Reconnecting to VidSrc…';
+      reconnectStatus.textContent = 'Reconnecting to ' + name + '…';
       send('play');
       watchPlayback(16000);
     }, delay);
@@ -153,7 +165,7 @@
     resumeTarget = Math.floor(position);
     resumeUntil = 0;
     play.textContent = 'Play';
-    if (!loadRetries) notice.textContent = 'Loading VidSrc…';
+    if (!loadRetries) notice.textContent = 'Loading ' + name + '…';
     stage.focus({preventScroll: true});
     if (!suspended) loadTimer = setTimeout(retryLoad, 16000);
 
@@ -167,14 +179,12 @@
       if (playRequested && !suspended) pressSourcePlay();
       else {
         reconnectStatus.textContent = '';
-        notice.textContent = 'Press Play or select Play in VidSrc.';
+        notice.textContent = 'Press Play or select Play in ' + name + '.';
         if (document.activeElement === stage) play.focus({preventScroll: true});
       }
     }, {once: true});
-    const url = new URL(origin + '/embed' + route);
-    url.search = 'autoplay=1&ds_lang=en%2Ceng';
+    const url = embeds.embedUrl(sourceKey, route, resumeTarget);
     if (loadRetries) url.searchParams.set('zukibox_attempt', Date.now().toString());
-    if (resumeTarget > 0) url.searchParams.set('startAt', String(resumeTarget));
     next.src = url.href;
     frame.replaceWith(next);
     frame = next;
@@ -212,20 +222,50 @@
     frame.remove();
     reconnectStatus.textContent = '';
     notice.textContent = status === 404 || status === 410 ?
-      (video[3] ? 'This episode is unavailable on VidSrc.' : 'This movie is unavailable on VidSrc.') :
-      'VidSrc could not open this title.';
+      (video[3] ? 'This episode is unavailable on ' : 'This movie is unavailable on ') + name + '.' :
+      name + ' could not open this title.';
     showControls();
-    back.focus({preventScroll: true});
+    alternate.focus({preventScroll: true});
   }
 
   window.addEventListener('message', event => {
     if (!video || blocked || leaving || retryingLoad || event.origin !== origin || event.source !== frame.contentWindow) return;
     const message = event.data;
-    if (!message || message.type !== 'PLAYER_EVENT' || !message.data) return;
-    const {player_info: info, player_status: status, player_progress: progress, player_duration: length} = message.data;
-    if (!info || info.imdb !== (video[2] || video[3]) ||
-        (video[3] && (Number(info.season) !== Number(video[4]) || Number(info.episode) !== Number(video[5]))) ||
-        !['playing', 'paused', 'seeked', 'completed'].includes(status)) return;
+    if (!message || typeof message !== 'object') return;
+    let status, progress, length;
+    if (sourceKey === 'vidsrc') {
+      if (message.type !== 'PLAYER_EVENT' || !message.data) return;
+      const {player_info: info, player_status, player_progress, player_duration} = message.data;
+      if (!info || info.imdb !== (video[2] || video[3]) ||
+          (video[3] && (Number(info.season) !== Number(video[4]) || Number(info.episode) !== Number(video[5])))) return;
+      status = player_status;
+      progress = player_progress;
+      length = player_duration;
+    } else if (sourceKey === 'vidfast') {
+      if (message.type !== 'PLAYER_EVENT' || !message.data) return;
+      const update = message.data;
+      const statuses = {play: 'playing', pause: 'paused', seeked: 'seeked', ended: 'completed',
+        timeupdate: update.playing ? 'playing' : 'seeked'};
+      if (video[3] && (update.season != null && Number(update.season) !== Number(video[4]) ||
+          update.episode != null && Number(update.episode) !== Number(video[5]))) return;
+      status = statuses[update.event];
+      progress = update.currentTime;
+      length = update.duration;
+    } else {
+      if (message.source !== 'bingeapi_player') return;
+      if (message.event === 'error') {
+        if (!playing && typeof message.info === 'string' && /no sources|all servers|could not be found|unavailable/i.test(message.info)) {
+          embedUnavailable(404);
+        }
+        return;
+      }
+      const statuses = {play: 'playing', pause: 'paused', ended: 'completed', seek: 'seeked',
+        time: playing ? 'playing' : 'seeked', duration: 'seeked'};
+      status = statuses[message.event];
+      progress = message.event === 'time' || message.event === 'seek' ? message.info : undefined;
+      length = message.event === 'duration' ? message.info : undefined;
+    }
+    if (!['playing', 'paused', 'seeked', 'completed'].includes(status)) return;
     const wasPlaying = playing;
     const first = !connected;
     connected = true;

@@ -11,7 +11,7 @@
   let animeIds;
 
   function identifyingKey(item) {
-    return item.addon && item.addon.key || item.vidsrc && item.vidsrc.id || item.imdbId || '';
+    return item.addon && item.addon.key || item.vidsrc && item.vidsrc.id || item.embed && item.embed.id || item.imdbId || '';
   }
 
   function externalImdb(item) {
