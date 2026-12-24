@@ -16,6 +16,8 @@ version="1.0.$GITHUB_RUN_NUMBER"
 tag="android-v$version"
 tv_asset="Zukibox-TV-$version.apk"
 mobile_asset="ZukiBox-Mobile($version).apk"
+browser_asset="ZukiBox-Browser-$version.html"
+windows_asset="ZukiBox-Windows-x64-$version.exe"
 workspace="$(mktemp -d)"
 trap 'rm -rf -- "$workspace"' EXIT
 key="$workspace/keystore"
@@ -37,6 +39,13 @@ upload_missing_assets() {
     fi
   done
 }
+
+# Use versioned filenames for the actual downloads as well as their labels.
+for file in build/browser/ZukiBox.html build/windows/ZukiBox.exe; do
+  [[ -s "$file" ]] || fail "Missing release file $file."
+done
+cp build/browser/ZukiBox.html "$workspace/$browser_asset"
+cp build/windows/ZukiBox.exe "$workspace/$windows_asset"
 
 releases="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100")"
 vault="$(jq -c --arg tag "$vault_tag" '.[][] | select(.tag_name == $tag)' <<< "$releases")"
@@ -96,7 +105,7 @@ jq -e --arg cert "$expected" 'all(.[]; (.body // "") | split("\n") | index("Sign
 
 apks=("build/android/$tv_asset" "build/android/$mobile_asset")
 unsigned=("build/android/ZukiBox-unsigned.apk" "build/android/ZukiBox-Mobile-unsigned.apk")
-release_assets=()
+release_assets=("$workspace/$browser_asset#$browser_asset" "$workspace/$windows_asset#$windows_asset")
 for i in "${!apks[@]}"; do
   apk="${apks[$i]}"
   "$apksigner" sign --ks "$key" --ks-key-alias "$alias" \
@@ -131,6 +140,9 @@ else
   printf '%s\n' \
     "- **Android TV and Google TV** Download $tv_asset." \
     "- **Android phones** Download $mobile_asset for portrait." \
+    "- **Windows x64** Run $windows_asset. Requires Microsoft Edge WebView2 Runtime. The EXE is unsigned." \
+    "- **Browser** Download $browser_asset and open it in a modern desktop browser." \
+    '' 'Windows and browser builds use the web player. Android-only sources are unavailable. Streaming requires internet access.' \
     '' "Commit: $GITHUB_SHA" "Signer SHA-256: $expected" > "$workspace/release-notes.md"
 
   latest="--latest=false"
@@ -152,7 +164,7 @@ fi
 
 release="$(gh release view "$tag" --json isDraft,assets,url)"
 jq -e '.isDraft == false' <<< "$release" >/dev/null || fail "Release $tag is still a draft."
-for apk in "${apks[@]}"; do
-  has_asset "${apk##*/}" <<< "$release" || fail "Release $tag is missing ${apk##*/}."
+for asset in "${release_assets[@]}"; do
+  has_asset "${asset##*#}" <<< "$release" || fail "Release $tag is missing ${asset##*#}."
 done
 jq -er '.url' <<< "$release"

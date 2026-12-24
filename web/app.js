@@ -322,7 +322,7 @@
     const images = Array.from(hero.querySelectorAll('.hero-image img'));
     const active = images.find(image => image.classList.contains('art-active'));
     const next = images.find(image => image !== active);
-    const artwork = item.id === 'yt-eRsGyueVLvQ' ? ['assets/scene.webp'] :
+    const artwork = item.id === 'yt-eRsGyueVLvQ' ? [window.ZukiBoxBundle?.scene || 'assets/scene.webp'] :
       [...new Set([https(item.background), https(item.image)].filter(Boolean))];
     function load(index) {
       if (hero.dataset.title !== key || !hero.isConnected) return;
@@ -2865,7 +2865,7 @@
   if (androidApp || matchMedia('(min-width: 800px)').matches) {
     restoreFocus();
   }
-  if (!androidApp && 'serviceWorker' in navigator && location.protocol === 'https:') {
+  if (!androidApp && !window.ZukiBoxBundle && 'serviceWorker' in navigator && location.protocol === 'https:') {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }
 })();

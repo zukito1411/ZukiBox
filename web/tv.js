@@ -71,10 +71,12 @@
   let regions = {countries: initialRegions, zones: {'Asia/Manila': 'PH'}};
 
   function loadRegions() {
-    return fetch('regions.json').then(response => {
+    const bundled = window.ZukiBoxBundle?.['regions.json'];
+    const request = bundled ? Promise.resolve(bundled) : fetch('regions.json').then(response => {
       if (!response.ok) throw new Error('Country data unavailable');
       return response.json();
-    }).then(data => {
+    });
+    return request.then(data => {
       if (Array.isArray(data.countries) && data.zones) regions = data;
     }).catch(() => {});
   }
