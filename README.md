@@ -1,8 +1,8 @@
 # ZukiBox
 
-ZukiBox is a streaming app for Android TV, Google TV, and Android phones. On TV, use the directional pad, OK, and Back to browse, search with an onscreen keyboard, and control playback. The mobile build opens in portrait and has its own My List and Continue Watching.
+ZukiBox is a streaming app for Android TV, Google TV, Android phones, Windows, and desktop browsers. On TV, use the directional pad, OK, and Back to browse, search with an onscreen keyboard, and control playback. The mobile build opens in portrait and has its own My List and Continue Watching.
 
-[Download the TV and mobile APKs from the latest release](https://github.com/zukito1411/ZukiBox/releases/latest)
+[Download ZukiBox for Android, Windows, or your browser](https://github.com/zukito1411/ZukiBox/releases/latest)
 
 Home rotates through available popular movies and series with a crossfade between backdrops. Use the arrow buttons to change the featured title or pause the rotation. Rotation waits while the remote focus is on the featured title.
 
@@ -48,16 +48,22 @@ ZukiBox draws supported subtitles at the bottom center with outlined white text.
 
 Movies, Anime, Cartoons, and Series have genre filters under the search field and page controls above and below the catalog. **Trending** uses Cinemeta’s current Popular ordering when available. **Newest** and **A–Z** reorder the titles loaded so far. When you reach the end of the loaded list, **Next** checks the following catalog pages for compatible streams.
 
-## Android releases
+## Downloads
 
-Every push to `main` queues one release containing both signed APKs. Both APKs use the workflow run number as the version code, and the workflow verifies their signatures against the certificate from previous releases.
+Each [release](https://github.com/zukito1411/ZukiBox/releases/latest) includes four downloads built from the same commit.
 
-After publishing, the workflow keeps the five most recently published APK releases. Older release pages and APK downloads are deleted.
+| Platform | File | How to use it |
+| --- | --- | --- |
+| Android TV and Google TV | `Zukibox-TV-{version}.apk` | Install the landscape TV app (`com.zukito.zukibox`). |
+| Android phones | `ZukiBox-Mobile({version}).apk` | Install the mobile app (`com.zukito.zukibox.mobile`) for portrait browsing and landscape playback. |
+| Windows x64 | `ZukiBox-Windows-x64-{version}.exe` | Run the EXE. It includes .NET and uses the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/). The EXE is unsigned. |
+| Desktop browser | `ZukiBox-Browser-{version}.html` | Download the file and open it in your browser. No server or installation is needed. |
 
-| Build | APK | Android package | Orientation |
-| --- | --- | --- | --- |
-| Android TV and Google TV | `Zukibox-TV-{version}.apk` | com.zukito.zukibox | Landscape |
-| ZukiBox Mobile | `ZukiBox-Mobile({version}).apk` | com.zukito.zukibox.mobile | Portrait browsing, landscape playback |
+Windows and browser builds use the web player. Streaming requires an internet connection. Some providers restrict browser requests or embedding. Android-only features such as the VidSrc integration, Gogoanime and native Matroska playback are unavailable in these builds. The Windows app stores its profile under `%LOCALAPPDATA%\ZukiBox`. Browser storage can vary by file path, so replacing an HTML file at the same location is best for keeping My List.
+
+## Release workflow
+
+Every push to `main` queues one release. The workflow checks that the packaged Windows app can render Home, signs both APKs with the existing certificate, and verifies all four downloads. Both APKs use the workflow run number as the version code. The five most recently published releases are retained. Older release pages and their downloads are deleted.
 
 The workflow restores ZukiBox’s permanent signing key from a draft release visible to users with repository write access. Keep that draft private and retain it for future updates. The first workflow generates a ZukiBox-specific key unless all four optional Actions secrets are configured beforehand.
 
@@ -70,11 +76,13 @@ The workflow restores ZukiBox’s permanent signing key from a draft release vis
 
 ## Build locally
 
-Install JDK 21 and Android SDK Platform 35 with Build Tools 36.0.0, then set `ANDROID_HOME` to the SDK. Android 7.0 or newer is required.
+Use Node.js 22 or newer to run `node scripts/build-browser.cjs`. Open `build/browser/ZukiBox.html` directly. To build the Windows EXE, first run the browser build, then use the .NET 10 SDK to run `dotnet publish windows/ZukiBox.csproj -c Release -o build/windows`. Run `build/windows/ZukiBox.exe` on Windows x64.
+
+For Android, install JDK 21 and Android SDK Platform 35 with Build Tools 36.0.0, then set `ANDROID_HOME` to the SDK. Android 7.0 or newer is required.
 
 - **TV** Run `bash scripts/build-android.sh` for `build/android/ZukiBox-unsigned.apk`.
 - **Mobile** Run `bash scripts/build-android.sh mobile` for `build/android/ZukiBox-Mobile-unsigned.apk`.
 
-To try the browser version, run `python3 -m http.server 8787 --directory web` and open `http://localhost:8787`.
+To serve the unbundled web app during development, run `python3 -m http.server 8787 --directory web` and open `http://localhost:8787`.
 
 The Zuki mark comes from [Space Impact Defenders 3D](https://github.com/zukito1411/Space-Impact-Defenders-3D-/blob/main/public/assets/brand/zuki-logo-v1.png).

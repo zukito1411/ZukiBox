@@ -14,6 +14,7 @@
     return document.body.textContent.replace(/\s+/g, ' ').trim();
   }
   function getJson(url, signal) {
+    if (window.ZukiBoxBundle?.[url]) return Promise.resolve(window.ZukiBoxBundle[url]);
     return fetch(url, {signal}).then(response => {
       if (!response.ok) throw new Error('Catalog unavailable');
       return response.json();

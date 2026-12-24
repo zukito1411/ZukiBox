@@ -1,4 +1,4 @@
-name: ZukiBox Android APKs
+name: ZukiBox releases
 
 on:
   push:
@@ -13,7 +13,53 @@ permissions:
   contents: write
 
 jobs:
+  desktop:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build the standalone browser app
+        run: node scripts/build-browser.cjs
+      - name: Publish the Windows x64 executable
+        run: dotnet publish windows/ZukiBox.csproj -c Release -o build/windows -p:Version=1.0.${{ github.run_number }}
+      - name: Check that the packaged app renders Home
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe")) {
+            $setup = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebview2Setup.exe'
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $setup
+            $signature = Get-AuthenticodeSignature $setup
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation,') {
+              throw 'Could not verify the Microsoft WebView2 installer.'
+            }
+            Start-Process $setup -ArgumentList '/silent', '/install' -Wait
+          }
+          $app = Start-Process -FilePath build/windows/ZukiBox.exe -ArgumentList '--smoke-test' -PassThru
+          if (-not $app.WaitForExit(60000)) {
+            $app.Kill()
+            throw 'ZukiBox startup timed out.'
+          }
+          if ($app.ExitCode -ne 0) { throw "ZukiBox startup failed ($($app.ExitCode))." }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop
+          path: |
+            build/browser/ZukiBox.html
+            build/windows/ZukiBox.exe
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
   apk:
+    needs: desktop
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -56,7 +102,12 @@ jobs:
           bash scripts/build-android.sh
           bash scripts/build-android.sh mobile
 
-      - name: Sign both APKs and publish the version release
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop
+          path: build
+
+      - name: Sign both APKs and publish all four downloads
         env:
           GH_TOKEN: ${{ github.token }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -65,7 +116,7 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: bash scripts/publish-android.sh
 
-      - name: Keep the five newest published APK releases
+      - name: Keep the five newest published releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/prune-android-releases.sh
