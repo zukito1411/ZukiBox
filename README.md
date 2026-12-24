@@ -56,14 +56,34 @@ Each [release](https://github.com/zukito1411/ZukiBox/releases/latest) includes f
 | --- | --- | --- |
 | Android TV and Google TV | `Zukibox-TV-{version}.apk` | Install the landscape TV app (`com.zukito.zukibox`). |
 | Android phones | `ZukiBox-Mobile({version}).apk` | Install the mobile app (`com.zukito.zukibox.mobile`) for portrait browsing and landscape playback. |
-| Windows x64 | `ZukiBox-Windows-x64-{version}.exe` | Run the EXE. It includes .NET and uses the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/). The EXE is unsigned. |
+| Windows x64 | `ZukiBox-Windows-x64-{version}.exe` | Run the EXE directly from a local drive. It bundles .NET and WebView2. The first launch unpacks the runtime, which needs about 1.2 GB of free space. |
 | Desktop browser | `ZukiBox-Browser-{version}.html` | Download the file and open it in your browser. No server or installation is needed. |
 
 Windows and browser builds use the web player. Streaming requires an internet connection. Some providers restrict browser requests or embedding. Android-only features such as the VidSrc integration, Gogoanime and native Matroska playback are unavailable in these builds. The Windows app stores its profile under `%LOCALAPPDATA%\ZukiBox`. Browser storage can vary by file path, so replacing an HTML file at the same location is best for keeping My List.
 
+### Windows downloads
+
+WebView2 is the Microsoft Edge component that displays the ZukiBox interface and plays web video. ZukiBox includes its own copy, so no separate installer or runtime download is required. Update ZukiBox to get newer bundled runtimes.
+
+Each release uses a new self-signed Authenticode certificate. Windows can show an unknown-publisher warning. The app does not install the certificate into your trust store. To confirm the file came from the ZukiBox repository, use the [GitHub CLI](https://cli.github.com/) with the filename from your download.
+
+```sh
+gh attestation verify ZukiBox-Windows-x64-1.0.32.exe --repo zukito1411/ZukiBox
+```
+
+## Deploy the browser version to Render
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/zukito1411/ZukiBox)
+
+1. Select **Deploy to Render**, sign in, and choose your workspace.
+2. Review the static site from `render.yaml` and confirm the deployment.
+3. Open the HTTPS address Render assigns after the build finishes.
+
+The Blueprint publishes only `web/`. It needs no server process, secrets, or database. Automatic deploys are off by default. To follow new releases, connect your GitHub repository and enable **On Commit** for `main` in the site's **Settings**. If setting up a **Static Site** manually, leave the root directory blank, use `node --check web/app.js && node --test scripts/test-playback-sources.cjs` as the build command and `web` as the publish directory.
+
 ## Release workflow
 
-Every push to `main` queues one release. The workflow checks that the packaged Windows app can render Home, signs both APKs with the existing certificate, and verifies all four downloads. Both APKs use the workflow run number as the version code. The five most recently published releases are retained. Older release pages and their downloads are deleted.
+Every push to `main` queues one release. The workflow signs the Windows app, checks that its bundled engine renders Home, records GitHub build provenance, signs both APKs with the existing certificate, and verifies all four downloads. Both APKs use the workflow run number as the version code. The five most recently published releases are retained. Older release pages and their downloads are deleted.
 
 The workflow restores ZukiBox’s permanent signing key from a draft release visible to users with repository write access. Keep that draft private and retain it for future updates. The first workflow generates a ZukiBox-specific key unless all four optional Actions secrets are configured beforehand.
 
@@ -76,7 +96,15 @@ The workflow restores ZukiBox’s permanent signing key from a draft release vis
 
 ## Build locally
 
-Use Node.js 22 or newer to run `node scripts/build-browser.cjs`. Open `build/browser/ZukiBox.html` directly. To build the Windows EXE, first run the browser build, then use the .NET 10 SDK to run `dotnet publish windows/ZukiBox.csproj -c Release -o build/windows`. Run `build/windows/ZukiBox.exe` on Windows x64.
+Use Node.js 22 or newer to run `node scripts/build-browser.cjs`. Open `build/browser/ZukiBox.html` directly. To build the Windows EXE, first run the browser build. On Windows x64 with PowerShell 7 and the .NET 10 SDK, run the following commands.
+
+```powershell
+./scripts/prepare-webview2.ps1
+dotnet publish windows/ZukiBox.csproj -c Release -o build/windows
+./build/windows/ZukiBox.exe
+```
+
+The preparation script checks the download against the pinned SHA-256 digest and verifies the Microsoft signature. Maintainers should update the [Fixed Version x64 download](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) and digest together in `scripts/prepare-webview2.ps1` for security updates. Release builds use the Windows SDK's SignTool after publishing.
 
 For Android, install JDK 21 and Android SDK Platform 35 with Build Tools 36.0.0, then set `ANDROID_HOME` to the SDK. Android 7.0 or newer is required.
 

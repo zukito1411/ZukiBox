@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: zukibox
+    runtime: static
+    branch: main
+    buildCommand: node --check web/app.js && node --test scripts/test-playback-sources.cjs
+    staticPublishPath: ./web
+    autoDeployTrigger: 'off'
+    headers:
+      - path: /sw.js
+        name: Cache-Control
+        value: no-cache

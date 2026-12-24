@@ -15,9 +15,13 @@
     <ApplicationIcon>../build/browser/ZukiBox.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
+    <Content Include="../build/WebView2/**/*" Link="WebView2/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4443.33" />
     <Content Include="../build/browser/ZukiBox.html" Link="web/index.html" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <Target Name="CheckRuntime" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('../build/WebView2/msedgewebview2.exe')" Text="Run scripts/prepare-webview2.ps1 before building ZukiBox." />
+  </Target>
   <!-- This app only uses WinForms. The SDK also references a WPF assembly by default. -->
   <Target Name="RemoveUnusedWpfReference" BeforeTargets="ResolveAssemblyReferences">
     <ItemGroup>

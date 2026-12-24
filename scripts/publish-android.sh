@@ -140,7 +140,8 @@ else
   printf '%s\n' \
     "- **Android TV and Google TV** Download $tv_asset." \
     "- **Android phones** Download $mobile_asset for portrait." \
-    "- **Windows x64** Run $windows_asset. Requires Microsoft Edge WebView2 Runtime. The EXE is unsigned." \
+    "- **Windows x64** Run $windows_asset. Includes .NET and WebView2. This build is self-signed, so Windows may warn about the publisher." \
+    "  Verify the GitHub build with \`gh attestation verify $windows_asset --repo $GITHUB_REPOSITORY\`." \
     "- **Browser** Download $browser_asset and open it in a modern desktop browser." \
     '' 'Windows and browser builds use the web player. Android-only sources are unavailable. Streaming requires internet access.' \
     '' "Commit: $GITHUB_SHA" "Signer SHA-256: $expected" > "$workspace/release-notes.md"

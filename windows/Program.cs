@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -27,7 +29,11 @@ internal static class Program
             {
                 var profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "ZukiBox", "WebView2");
-                var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: profile);
+                var runtime = Path.Combine(AppContext.BaseDirectory, "WebView2");
+                var browser = Path.Combine(runtime, "msedgewebview2.exe");
+                if (!File.Exists(browser)) throw new FileNotFoundException("The bundled web engine is missing.");
+                if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)) AllowRendererAccess(runtime);
+                var environment = await CoreWebView2Environment.CreateAsync(runtime, profile);
                 await view.EnsureCoreWebView2Async(environment);
                 var core = view.CoreWebView2;
                 core.SetVirtualHostNameToFolderMapping(Host, Path.Combine(AppContext.BaseDirectory, "web"),
@@ -65,6 +71,9 @@ internal static class Program
                 };
                 if (smokeTest)
                 {
+                    using var process = Process.GetProcessById((int)core.BrowserProcessId);
+                    if (!string.Equals(process.MainModule?.FileName, browser, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("The bundled web engine was not used.");
                     core.DOMContentLoaded += async (_, _) =>
                     {
                         var ready = await core.ExecuteScriptAsync(
@@ -85,12 +94,26 @@ internal static class Program
                     window.Close();
                     return;
                 }
-                MessageBox.Show(window, "ZukiBox could not start. Check that Microsoft Edge WebView2 Runtime is installed.\n\n" +
+                MessageBox.Show(window, "ZukiBox could not start. Check free disk space and try a fresh copy of the EXE.\n\n" +
                     error.Message, "ZukiBox", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 window.Close();
             }
         };
         Application.Run(window);
+    }
+
+    // Windows 10 AppContainer renderers need read/execute access to the fixed runtime.
+    private static void AllowRendererAccess(string runtime)
+    {
+        var directory = new DirectoryInfo(runtime);
+        var access = directory.GetAccessControl();
+        foreach (string sid in new[] { "S-1-15-2-1", "S-1-15-2-2" })
+        {
+            access.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(sid),
+                FileSystemRights.ReadAndExecute, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None, AccessControlType.Allow));
+        }
+        directory.SetAccessControl(access);
     }
 
     private static void OpenLink(Uri? uri)
