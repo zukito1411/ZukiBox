@@ -39,10 +39,15 @@ jobs:
       - name: Check that the signed app uses the bundled engine and renders Home
         shell: pwsh
         run: |
-          $app = Start-Process -FilePath build/windows/ZukiBox.exe -ArgumentList '--smoke-test' -PassThru
-          if (-not $app.WaitForExit(180000)) {
-            $app.Kill()
-            throw 'ZukiBox startup timed out.'
+          $log = Join-Path $env:RUNNER_TEMP 'zukibox-startup.log'
+          $app = Start-Process -FilePath build/windows/ZukiBox.exe -ArgumentList '--smoke-test' -RedirectStandardError $log -PassThru
+          try {
+            if (-not $app.WaitForExit(180000)) {
+              $app.Kill()
+              throw 'ZukiBox startup timed out.'
+            }
+          } finally {
+            Get-Content $log
           }
           if ($app.ExitCode -ne 0) { throw "ZukiBox startup failed ($($app.ExitCode))." }
       - name: Attest the signed EXE with GitHub build provenance

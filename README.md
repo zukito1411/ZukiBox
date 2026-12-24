@@ -68,7 +68,7 @@ WebView2 is the Microsoft Edge component that displays the ZukiBox interface and
 Each release uses a new self-signed Authenticode certificate. Windows can show an unknown-publisher warning. The app does not install the certificate into your trust store. To confirm the file came from the ZukiBox repository, use the [GitHub CLI](https://cli.github.com/) with the filename from your download.
 
 ```sh
-gh attestation verify ZukiBox-Windows-x64-1.0.32.exe --repo zukito1411/ZukiBox
+gh attestation verify ZukiBox-Windows-x64-1.0.33.exe --repo zukito1411/ZukiBox
 ```
 
 ## Deploy the browser version to Render

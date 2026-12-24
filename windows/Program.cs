@@ -32,7 +32,8 @@ internal static class Program
                 var runtime = Path.Combine(AppContext.BaseDirectory, "WebView2");
                 var browser = Path.Combine(runtime, "msedgewebview2.exe");
                 if (!File.Exists(browser)) throw new FileNotFoundException("The bundled web engine is missing.");
-                if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)) AllowRendererAccess(runtime);
+                if (smokeTest) Console.Error.WriteLine($"Bundled engine: {browser}");
+                AllowRendererAccess(runtime);
                 var environment = await CoreWebView2Environment.CreateAsync(runtime, profile);
                 await view.EnsureCoreWebView2Async(environment);
                 var core = view.CoreWebView2;
@@ -72,12 +73,20 @@ internal static class Program
                 if (smokeTest)
                 {
                     using var process = Process.GetProcessById((int)core.BrowserProcessId);
-                    if (!string.Equals(process.MainModule?.FileName, browser, StringComparison.OrdinalIgnoreCase))
+                    // The Windows temp directory may be given as an 8.3 short path by the host.
+                    var actual = process.MainModule?.FileName ?? throw new InvalidOperationException("No browser image path.");
+                    Console.Error.WriteLine($"Running engine: {actual} ({environment.BrowserVersionString})");
+                    if (!string.Equals(Path.GetFullPath(actual), Path.GetFullPath(browser), StringComparison.OrdinalIgnoreCase))
                         throw new InvalidOperationException("The bundled web engine was not used.");
+                    core.NavigationCompleted += (_, e) =>
+                    {
+                        if (!e.IsSuccess) Console.Error.WriteLine($"Navigation failed: {e.WebErrorStatus}");
+                    };
                     core.DOMContentLoaded += async (_, _) =>
                     {
                         var ready = await core.ExecuteScriptAsync(
                             "Boolean(document.querySelector('#featured') && window.ZukiBoxBundle && window.ZukiBoxCatalog)");
+                        Console.Error.WriteLine($"Home rendered: {ready}");
                         if (ready == "true") Environment.ExitCode = 0;
                         window.Close();
                     };
@@ -102,7 +111,7 @@ internal static class Program
         Application.Run(window);
     }
 
-    // Windows 10 AppContainer renderers need read/execute access to the fixed runtime.
+    // AppContainer renderers need read/execute access to the fixed runtime.
     private static void AllowRendererAccess(string runtime)
     {
         var directory = new DirectoryInfo(runtime);
